@@ -1,0 +1,39 @@
+name: mahjong_counter
+description: 麻雀發燒友：麻雀計分 + 本機 SQLite 帳本
+publish_to: none
+version: 1.0.9+20
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  scoring:
+    path: ../packages/scoring
+  sqflite: ^2.4.1
+  path: ^1.9.1
+  path_provider: ^2.1.5
+  uuid: ^4.5.1
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+  image_picker: ^1.1.2
+  image: ^4.3.0
+  flutter_secure_storage: ^11.2.0
+  share_plus: ^13.3.1
+  in_app_purchase: ^3.3.1
+  google_sign_in: ^7.2.0
+  sign_in_with_apple: ^8.2.0
+  url_launcher: ^6.3.3
+  crypto: ^3.0.7
+  sqflite_common_ffi_web: ^1.2.0
+  web: ^1.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  sqflite_common_ffi: ^2.4.4
+
+flutter:
+  uses-material-design: true

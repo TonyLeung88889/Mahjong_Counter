@@ -1,0 +1,13 @@
+# 唔好將密鑰同資料庫抄入 Docker image（.env 由 docker compose env_file 傳入）
+server/.env
+server/.env.*
+!server/.env.example
+server/data
+server/avatars
+server/.dart_tool
+**/build
+**/.dart_tool
+app
+release-keys
+**/*.jks
+**/key.properties

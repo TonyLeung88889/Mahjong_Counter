@@ -1,0 +1,16 @@
+tunnel: 0eea2e76-91ab-4a9d-92e6-e2a00ed0806d
+credentials-file: /Users/tonywang/.cloudflared/0eea2e76-91ab-4a9d-92e6-e2a00ed0806d.json
+tunnel: 0eea2e76-91ab-4a9d-92e6-e2a00ed0806d
+credentials-file: /Users/tonywang/.cloudflared/0eea2e76-91ab-4a9d-92e6-e2a00ed0806d.json
+
+ingress:
+  # 生產（保持不變）
+  - hostname: mahjong.tonyleung88889.com
+    service: http://127.0.0.1:8787
+
+  # 測試（新增）
+  - hostname: test.mahjong.tonyleung88889.com
+    service: http://127.0.0.1:8788
+
+  # catch-all 必須喺最後
+  - service: http_status:404

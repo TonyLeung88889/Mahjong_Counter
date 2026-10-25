@@ -1,0 +1,311 @@
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:sqlite3/open.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'auth.dart';
+
+var _loaderSet = false;
+
+/// Debian／Docker 嘅 `libsqlite3-0` 只有 `libsqlite3.so.0`，冇 `libsqlite3.so`
+/// （嗰個喺 -dev 套件）。兩個都試，免得伺服器一開就死。
+void _useSystemSqlite() {
+  if (_loaderSet) return;
+  _loaderSet = true;
+  open.overrideFor(OperatingSystem.linux, () {
+    try {
+      return DynamicLibrary.open('libsqlite3.so');
+    } on ArgumentError {
+      return DynamicLibrary.open('libsqlite3.so.0');
+    }
+  });
+}
+
+Database openServerDb(String path) {
+  _useSystemSqlite();
+  File(path).parent.createSync(recursive: true);
+  final db = sqlite3.open(path);
+  db.execute('PRAGMA foreign_keys = ON;');
+  db.execute('''
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+''');
+  db.execute('''
+CREATE TABLE IF NOT EXISTS tokens (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+''');
+  db.execute('''
+CREATE TABLE IF NOT EXISTS friends (
+  user_id TEXT NOT NULL,
+  friend_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, friend_id)
+);
+''');
+  db.execute('''
+CREATE TABLE IF NOT EXISTS game_sessions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  group_name TEXT,
+  started_at INTEGER NOT NULL,
+  settled_at INTEGER,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+''');
+  db.execute('''
+CREATE TABLE IF NOT EXISTS session_members (
+  session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  PRIMARY KEY (session_id, user_id)
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS session_members_user '
+    'ON session_members(user_id)',
+  );
+  // 「你可能認識」撳咗 ✕ 嘅人（唔再推介）
+  db.execute('''
+CREATE TABLE IF NOT EXISTS suggestion_dismissals (
+  user_id TEXT NOT NULL,
+  other_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, other_id)
+);
+''');
+  // 封鎖：雙方都唔會喺搜尋／推介見到對方，亦唔可以加好友
+  db.execute('''
+CREATE TABLE IF NOT EXISTS user_blocks (
+  user_id TEXT NOT NULL,
+  blocked_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+);
+''');
+  // Google／Apple 登入：一個外部帳號（provider + sub）只可以連一個用戶。
+  // 唔會按 email 自動合併帳號。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS identities (
+  provider TEXT NOT NULL,
+  provider_sub TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  email TEXT,
+  linked_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, provider_sub)
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id)',
+  );
+  // Premium 訂閱權益（屬於帳號；一個訂閱只可以綁一個帳號）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS entitlements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  original_transaction_id TEXT NOT NULL,
+  purchase_token TEXT,
+  expires_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  auto_renew INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (platform, original_transaction_id)
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS entitlements_user ON entitlements(user_id)',
+  );
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS entitlements_token '
+    'ON entitlements(purchase_token)',
+  );
+  _addColumnIfMissing(db, 'users', 'avatar_version', 'INTEGER');
+  // 登入 token 用「最後使用」計 90 日滑動到期
+  _addColumnIfMissing(db, 'tokens', 'last_used_at', 'INTEGER');
+  // 舊版 token 係明文：一次過轉做 sha256（用戶唔使重新登入）
+  if (_addColumnIfMissing(
+      db, 'tokens', 'hashed', 'INTEGER NOT NULL DEFAULT 0')) {
+    db.execute('BEGIN');
+    final old = db.select('SELECT token FROM tokens WHERE hashed = 0');
+    for (final r in old) {
+      final t = r['token'] as String;
+      db.execute('UPDATE tokens SET token = ?, hashed = 1 WHERE token = ?',
+          [tokenDigest(t), t]);
+    }
+    db.execute('COMMIT');
+  }
+  // 買訂閱時傳俾商店嘅帳號識別（accountTokenFor(id)），webhook 用嚟搵返用戶
+  _addColumnIfMissing(db, 'users', 'billing_token', 'TEXT');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS users_billing_token ON users(billing_token)',
+  );
+  // 一個帳號一個已驗證電郵：email = 顯示／寄信用；email_key = 防重複
+  // （細楷、去 +標籤、Gmail 去點），UNIQUE。未驗證嘅電郵唔會寫入呢度。
+  _addColumnIfMissing(db, 'users', 'email', 'TEXT');
+  _addColumnIfMissing(db, 'users', 'email_key', 'TEXT');
+  _addColumnIfMissing(db, 'users', 'email_verified_at', 'INTEGER');
+  // 1.0.5：剷走 PayMe／FPS。
+  _dropColumnIfPresent(db, 'users', 'payme');
+  _dropColumnIfPresent(db, 'users', 'fps');
+  db.execute(
+    'CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users(email_key)',
+  );
+  // 電郵驗證碼（verify：驗證／改電郵；reset：重設密碼）。只存 hash。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS email_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purpose TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  email_key TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  consumed_at INTEGER
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS email_codes_user '
+    'ON email_codes(purpose, user_id)',
+  );
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS email_codes_email '
+    'ON email_codes(purpose, email_key)',
+  );
+  // 防濫用計數（每個 IP／電郵幾多次）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS rate_events (
+  bucket TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS rate_events_bucket ON rate_events(bucket, at)',
+  );
+  // 一個帳號同一時間只可以喺一場進行中牌局（user_id PRIMARY KEY 防撞）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS live_seats (
+  user_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS live_seats_session ON live_seats(session_id)',
+  );
+  // 1.0.5：刪咗嘅牌局（tombstone）：舊機／離線排隊嘅上傳唔會再整返出嚟。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS deleted_sessions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL
+);
+''');
+  // 1.0.7：枱主轉讓紀錄（只加唔改）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS session_host_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  to_id TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+''');
+  // 1.0.5：管理員。角色只喺伺服器（CLI／.env 設定），App 改唔到。
+  _addColumnIfMissing(db, 'users', 'role', 'TEXT');
+  _addColumnIfMissing(db, 'users', 'disabled_at', 'INTEGER');
+  _addColumnIfMissing(db, 'users', 'deleted_at', 'INTEGER');
+  // 敏感管理操作要 5 分鐘內再輸入過密碼
+  _addColumnIfMissing(db, 'tokens', 'reauth_at', 'INTEGER');
+  // 管理員操作紀錄：只可以加，唔可以改／刪
+  db.execute('''
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  admin_id TEXT NOT NULL,
+  admin_username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
+  before_json TEXT,
+  after_json TEXT,
+  ip TEXT,
+  at INTEGER NOT NULL
+);
+''');
+  db.execute('''
+CREATE TRIGGER IF NOT EXISTS admin_audit_log_no_update
+BEFORE UPDATE ON admin_audit_log
+BEGIN SELECT RAISE(ABORT, 'admin_audit_log is append-only'); END;
+''');
+  db.execute('''
+CREATE TRIGGER IF NOT EXISTS admin_audit_log_no_delete
+BEFORE DELETE ON admin_audit_log
+BEGIN SELECT RAISE(ABORT, 'admin_audit_log is append-only'); END;
+''');
+  ensureUsernameIndex(db);
+  return db;
+}
+
+/// 1.0.6：帳號名唔可以重複，大細楷當一樣（Ming = ming）。
+/// 喺 DB 層加 NOCASE 唯一索引，咁管理後台改資料行／寫入 SQL 都撞唔到。
+/// 舊資料如果有大楷就轉細楷（冇撞名先轉）。萬一已經有重複，就唔加索引、
+/// 回 false 同印警告（唔可以令伺服器起唔到），App 層檢查照擋新嘅重複。
+bool ensureUsernameIndex(Database db) {
+  final dup = db.select('SELECT lower(username) AS u, COUNT(*) AS n FROM users '
+      'GROUP BY lower(username) HAVING n > 1');
+  if (dup.isNotEmpty) {
+    stderr.writeln('警告：有 ${dup.length} 個帳號名大細楷重複，未加唯一索引：'
+        '${dup.map((r) => r['u']).join(', ')}');
+    return false;
+  }
+  db.execute(
+      'UPDATE users SET username = lower(username) WHERE username != lower(username)');
+  db.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_username_nocase '
+      'ON users(username COLLATE NOCASE)');
+  return true;
+}
+
+/// 唯讀連線（管理後台 SQL console 用）。
+Database openReadOnlyDb(String path) {
+  _useSystemSqlite();
+  return sqlite3.open(path, mode: OpenMode.readOnly);
+}
+
+/// SQLite 3.35+ 支援 DROP COLUMN；太舊就留低個欄（程式已經唔用）。
+void _dropColumnIfPresent(Database db, String table, String column) {
+  final cols = db.select('PRAGMA table_info($table)');
+  if (!cols.any((c) => c['name'] == column)) return;
+  try {
+    db.execute('ALTER TABLE $table DROP COLUMN $column');
+  } on SqliteException {
+    // 唔影響運作
+  }
+}
+
+/// 加咗就回 true。
+bool _addColumnIfMissing(
+  Database db,
+  String table,
+  String column,
+  String type,
+) {
+  final cols = db.select('PRAGMA table_info($table)');
+  if (cols.any((c) => c['name'] == column)) return false;
+  db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+  return true;
+}

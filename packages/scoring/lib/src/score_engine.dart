@@ -1,0 +1,265 @@
+import 'models.dart';
+import 'paoma.dart';
+import 'rules.dart';
+
+class ScoreException implements Exception {
+  ScoreException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// Pure function: one hand event → per-player money + stat increments.
+class ScoreEngine {
+  const ScoreEngine(this.rules);
+  final RuleSet rules;
+
+  HandResult score({
+    required int index,
+    required List<Player> players,
+    required HandDraft draft,
+  }) {
+    if (players.length < 3) {
+      throw ScoreException('至少需要 3 名玩家');
+    }
+    _validate(players, draft);
+
+    final bags = {for (final p in players) p.id: _Bag(p.id)};
+
+    switch (draft.type) {
+      case HandType.draw:
+        break;
+      case HandType.falseHu:
+        _applyFalseHu(bags, players, draft);
+      case HandType.penalty:
+        throw ScoreException('罰則請用專用 API，MVP 未開放手動金額');
+      case HandType.selfDraw:
+        _applySelfDraw(bags, players, draft);
+      case HandType.discard:
+        _applyDiscard(bags, players, draft);
+    }
+
+    return HandResult(
+      index: index,
+      type: draft.type,
+      winnerIds: List.unmodifiable(draft.winnerIds),
+      discarderId: draft.discarderId,
+      faan: draft.faan,
+      baoPlayerId: draft.baoPlayerId,
+      note: draft.note,
+      horses: rules.isPaoma ? draft.horses : 0,
+      deltas: [
+        for (final p in players)
+          PlayerDelta(
+            playerId: p.id,
+            amount: bags[p.id]!.amount,
+            hu: bags[p.id]!.hu,
+            chong: bags[p.id]!.chong,
+            zimo: bags[p.id]!.zimo,
+          ),
+      ],
+    );
+  }
+
+  void _validate(List<Player> players, HandDraft draft) {
+    final ids = players.map((p) => p.id).toSet();
+    if (draft.type == HandType.draw) return;
+    if (draft.type == HandType.falseHu) {
+      final d = draft.discarderId;
+      if (d == null || !ids.contains(d)) {
+        throw ScoreException('未選擇炸糊者');
+      }
+      return;
+    }
+
+    if (draft.winnerIds.isEmpty) {
+      throw ScoreException('未選擇食糊者');
+    }
+    for (final id in draft.winnerIds) {
+      if (!ids.contains(id)) throw ScoreException('食糊者不在本局');
+    }
+    if (rules.isPaoma) {
+      if (draft.horses < 0 || draft.horses > rules.paoma.horses) {
+        throw ScoreException('中馬數要 0–${rules.paoma.horses}');
+      }
+    } else if (draft.faan < rules.minFaan) {
+      throw ScoreException('未達最低番數（${rules.minFaan} 番起糊）');
+    }
+    if (draft.type == HandType.discard) {
+      final d = draft.discarderId;
+      if (d == null || !ids.contains(d)) {
+        throw ScoreException('未選擇出銃者');
+      }
+      if (draft.winnerIds.contains(d)) {
+        throw ScoreException('出銃者不能同時食糊');
+      }
+    }
+    if (draft.type == HandType.selfDraw && draft.winnerIds.length != 1) {
+      throw ScoreException('自摸只能有一名食糊者');
+    }
+    if (draft.baoPlayerId != null && !ids.contains(draft.baoPlayerId)) {
+      throw ScoreException('包自摸者不在本局');
+    }
+  }
+
+  void _applyFalseHu(
+    Map<String, _Bag> bags,
+    List<Player> players,
+    HandDraft draft,
+  ) {
+    final offender = draft.discarderId!;
+    final each = rules.falseHuEachFor(players.length - 1);
+    for (final p in players) {
+      if (p.id == offender) continue;
+      bags[p.id]!.amount += each;
+      bags[offender]!.amount -= each;
+    }
+  }
+
+  void _applySelfDraw(
+    Map<String, _Bag> bags,
+    List<Player> players,
+    HandDraft draft,
+  ) {
+    final winner = draft.winnerIds.single;
+    final unit = rules.isPaoma
+        ? rules.paoma.selfDrawEach(draft.horses)
+        : rules.selfDrawShare(draft.faan);
+    final losers = [
+      for (final p in players)
+        if (p.id != winner) p.id,
+    ];
+
+    bags[winner]!.hu += 1;
+    bags[winner]!.zimo += 1;
+
+    if (draft.baoPlayerId != null) {
+      final bao = draft.baoPlayerId!;
+      final total = unit * losers.length;
+      bags[bao]!.amount -= total;
+      bags[winner]!.amount += total;
+      return;
+    }
+
+    for (final id in losers) {
+      bags[id]!.amount -= unit;
+      bags[winner]!.amount += unit;
+    }
+  }
+
+  void _applyDiscard(
+    Map<String, _Bag> bags,
+    List<Player> players,
+    HandDraft draft,
+  ) {
+    final discarder = draft.discarderId!;
+    bags[discarder]!.chong += 1;
+
+    for (final winner in draft.winnerIds) {
+      bags[winner]!.hu += 1;
+      if (rules.isPaoma) {
+        final payout = rules.paoma.discardPayout(draft.horses);
+        bags[discarder]!.amount -= payout;
+        bags[winner]!.amount += payout;
+        continue;
+      }
+      final payout = rules.payoutForFaan(draft.faan);
+      final others = [
+        for (final p in players)
+          if (p.id != winner && p.id != discarder) p.id,
+      ];
+
+      switch (rules.chongMode) {
+        case ChongMode.full:
+          bags[discarder]!.amount -= payout;
+          bags[winner]!.amount += payout;
+        case ChongMode.half:
+          _splitHalf(bags, winner, discarder, others, payout);
+      }
+    }
+  }
+
+  /// 半銃：出銃者付一半，其餘一半由另外幾家平分。
+  /// 單數尾數一律由出銃者消化：出銃者嗰半向上取整，其餘家只付自己
+  /// 份數嘅整數部分，分剩嘅都歸出銃者，所以其他人永遠唔會多過公平份額，
+  /// 而總數仍然係零和。
+  void _splitHalf(
+    Map<String, _Bag> bags,
+    String winner,
+    String discarder,
+    List<String> others,
+    int payout,
+  ) {
+    final discarderShare = payout - payout ~/ 2;
+    final rest = payout - discarderShare;
+    bags[discarder]!.amount -= discarderShare;
+
+    if (others.isEmpty) {
+      bags[discarder]!.amount -= rest;
+    } else {
+      final each = rest ~/ others.length;
+      final leftover = rest - each * others.length;
+      for (final id in others) {
+        bags[id]!.amount -= each;
+      }
+      bags[discarder]!.amount -= leftover;
+    }
+    bags[winner]!.amount += payout;
+  }
+}
+
+extension ExtraScoring on ScoreEngine {
+  /// 槓／追豬 → 每人金額。[players] 係而家坐喺枱嘅人。
+  List<PlayerDelta> scoreExtra({
+    required List<Player> players,
+    required ExtraKind kind,
+    required String actorId,
+    String? fromId,
+  }) {
+    final ids = players.map((p) => p.id).toList();
+    if (!ids.contains(actorId)) {
+      throw ScoreException(kind == ExtraKind.chasePig ? '未揀被追豬嘅人' : '未揀開槓嘅人');
+    }
+    final p = rules.paoma;
+    final amounts = {for (final id in ids) id: 0};
+    final others = [
+      for (final id in ids)
+        if (id != actorId) id
+    ];
+    switch (kind) {
+      case ExtraKind.kongDiscard:
+        if (fromId == null || !ids.contains(fromId)) {
+          throw ScoreException('未揀放槓嘅人');
+        }
+        if (fromId == actorId) throw ScoreException('唔可以自己放槓俾自己');
+        amounts[fromId] = -p.kongDiscard;
+        amounts[actorId] = p.kongDiscard;
+      case ExtraKind.kongExposed:
+      case ExtraKind.kongConcealed:
+        final each = kind == ExtraKind.kongExposed
+            ? p.kongExposedEach
+            : p.kongConcealedEach;
+        for (final id in others) {
+          amounts[id] = -each;
+        }
+        amounts[actorId] = each * others.length;
+      case ExtraKind.chasePig:
+        for (final id in others) {
+          amounts[id] = p.pigEach;
+        }
+        amounts[actorId] = -p.pigEach * others.length;
+    }
+    return [
+      for (final id in ids) PlayerDelta(playerId: id, amount: amounts[id]!),
+    ];
+  }
+}
+
+class _Bag {
+  _Bag(this.id);
+  final String id;
+  int amount = 0;
+  int hu = 0;
+  int chong = 0;
+  int zimo = 0;
+}

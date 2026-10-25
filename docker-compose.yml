@@ -1,0 +1,27 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /app/packages/scoring
+    volumes:
+      - ./packages/scoring:/app/packages/scoring
+    command: dart test
+    profiles: ["test"]
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./server/data:/data
+    # 密鑰放 server/.env（見 server/.env.example），唔好寫喺呢度
+    env_file:
+      - path: ./server/.env
+        required: false
+    environment:
+      PORT: "8787"
+      DB_PATH: /data/server.sqlite
+    restart: unless-stopped

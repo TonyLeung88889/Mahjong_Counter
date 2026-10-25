@@ -1,0 +1,32 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.idea/
+.vscode/
+*.iml
+pubspec.lock
+app/ios/
+app/android/
+app/macos/
+app/web/
+app/linux/
+app/windows/
+.DS_Store
+server/data/
+
+# 正式簽名 key（絕對唔好入 git）
+release-keys/
+key.properties
+*.jks
+*.keystore
+*.p8
+service-account*.json
+
+# 伺服器密鑰（只放伺服器）
+.env
+.env.*
+!.env.example
+*.pem
+*.p12

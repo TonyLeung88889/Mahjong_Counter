@@ -1,0 +1,20 @@
+{
+  "name": "麻雀發燒友",
+  "short_name": "麻雀發燒友",
+  "id": "/app/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#9B1D2E",
+  "theme_color": "#9B1D2E",
+  "description": "麻雀發燒友：麻雀計分、帳本同朋友找數",
+  "lang": "zh-Hant-HK",
+  "orientation": "portrait",
+  "prefer_related_applications": false,
+  "icons": [
+    {"src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/Icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/Icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+    {"src": "icons/Icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

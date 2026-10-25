@@ -1,0 +1,15 @@
+FROM dart:stable
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY server/pubspec.yaml server/pubspec.yaml
+WORKDIR /app/server
+RUN dart pub get
+COPY server /app/server
+RUN dart pub get
+EXPOSE 8787
+ENV PORT=8787
+ENV DB_PATH=/data/server.sqlite
+# 網頁版（PWA）：server/web 係預先整好嘅 Flutter web（app/tool/build_web.sh），喺 /app/ 派
+ENV WEB_DIR=/app/server/web
+CMD ["dart", "run", "bin/server.dart"]
