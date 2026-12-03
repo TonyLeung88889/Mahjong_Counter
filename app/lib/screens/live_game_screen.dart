@@ -5,12 +5,19 @@ import '../live/host_control.dart';
 import '../live/live_feed.dart';
 import '../main.dart';
 import '../net/api_client.dart';
+import '../push/push_event.dart';
+import '../push/push_router.dart';
+import '../push/push_scope.dart';
 import '../state/game_controller.dart';
 import '../theme.dart';
 import '../widgets/format.dart';
 import '../widgets/ui.dart';
 import 'game_stats_screen.dart';
+import 'settlement_screen.dart';
+import 'correction_sheet.dart';
+import 'dart:async';
 import 'hand_ledger_screen.dart';
+import 'poker_table_screen.dart';
 import 'table_screen.dart';
 import '../sync/sync_controller.dart';
 
@@ -22,12 +29,18 @@ class LiveGameScreen extends StatefulWidget {
     required this.api,
     required this.sessionId,
     this.repo,
+    this.initialPushFlow,
+    this.initialCorrectionId,
   });
   final ApiClient api;
   final String sessionId;
 
   /// 有先接手得（null = 只睇）。
   final GameRepository? repo;
+
+  /// 推播深鏈：找數／更正入到場再開對應流程。
+  final PushEventType? initialPushFlow;
+  final String? initialCorrectionId;
 
   @override
   State<LiveGameScreen> createState() => _LiveGameScreenState();
@@ -38,9 +51,40 @@ class _LiveGameScreenState extends State<LiveGameScreen> {
     ..addListener(_maybeTakeOver)
     ..start();
   bool _takingOver = false;
+  StreamSubscription<PushEvent>? _pushSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openInitialFlow());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pushSub ??= PushScope.maybeOf(context)?.foregroundEvents.listen((e) {
+      if (!mounted || e.sessionId != widget.sessionId) return;
+      feed.refresh(forceSession: true);
+      openPushSessionFlow(context, type: e.type, api: widget.api);
+    });
+  }
+
+  Future<void> _openInitialFlow() async {
+    final type = widget.initialPushFlow;
+    if (type == null || !mounted) return;
+    await feed.refresh(forceSession: true);
+    if (!mounted || feed.game == null) return;
+    await openPushSessionFlow(
+      context,
+      type: type,
+      api: widget.api,
+      correctionId: widget.initialCorrectionId,
+    );
+  }
 
   @override
   void dispose() {
+    _pushSub?.cancel();
     feed.removeListener(_maybeTakeOver);
     feed.dispose();
     super.dispose();
@@ -98,10 +142,15 @@ class _LiveGameScreenState extends State<LiveGameScreen> {
           // 同枱主一樣嘅牌枱（GameController.readOnly：所有改動掣都冇）
           return GameScope(
             controller: game,
-            child: TableScreen(
-              key: const Key('live-table'),
-              onExit: () => Navigator.of(context).maybePop(),
-            ),
+            child: game.rules.isPoker
+                ? PokerTableScreen(
+                    key: const Key('live-poker-table'),
+                    onExit: () => Navigator.of(context).maybePop(),
+                  )
+                : TableScreen(
+                    key: const Key('live-table'),
+                    onExit: () => Navigator.of(context).maybePop(),
+                  ),
           );
         }
         return Scaffold(
@@ -158,7 +207,23 @@ class _LiveGameScreenState extends State<LiveGameScreen> {
               const Text('離線', style: TextStyle(color: AppColors.lacquer)),
           ],
         ),
-        const SizedBox(height: 12),
+        if (feed.finished && game != null) ...[
+          FilledButton.icon(
+            key: const Key('live-open-settlement'),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => GameScope(
+                  controller: game,
+                  child: const SettlementScreen(),
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.receipt),
+            label: const Text('找數／更正'),
+          ),
+          const SizedBox(height: 12),
+        ] else
+          const SizedBox(height: 12),
         for (final (name, net) in rows)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),

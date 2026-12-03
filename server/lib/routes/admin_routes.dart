@@ -51,6 +51,10 @@ extension AdminRoutes on Api {
       ..post('/admin/backups', admin(_adminCreateBackup))
       ..get(
           '/admin/backups/<name>', admin(_adminDownloadBackup, sensitive: true))
+      ..get('/admin/groups', admin(_adminGroups))
+      ..get('/admin/groups/<id>', admin(_adminGroup))
+      ..patch('/admin/groups/<id>', admin(_adminUpdateGroup, sensitive: true))
+      ..delete('/admin/groups/<id>', admin(_adminDeleteGroup, sensitive: true))
       ..get('/admin/audit', admin(_adminAudit));
   }
 
@@ -167,6 +171,10 @@ extension AdminRoutes on Api {
           'SELECT COUNT(*) FROM game_sessions WHERE started_at >= ?',
           [todayStart]),
       'games': _count('SELECT COUNT(*) FROM game_sessions'),
+      'groups': _count(
+          'SELECT COUNT(*) FROM friend_groups WHERE deleted_at IS NULL'),
+      'groupsDeleted': _count(
+          'SELECT COUNT(*) FROM friend_groups WHERE deleted_at IS NOT NULL'),
       'health': {
         'ok': true,
         'uptimeSeconds': now.difference(startedAt).inSeconds,
@@ -632,4 +640,230 @@ extension AdminRoutes on Api {
       ],
     });
   }
+
+  // ---------- 圈子／好友分類 ----------
+
+  Map<String, dynamic> _adminGroupRow(Row r) {
+    final gid = r['id'] as String;
+    final members = _count(
+        'SELECT COUNT(*) FROM friend_group_members WHERE group_id = ?', [gid]);
+    return {
+      'id': gid,
+      'name': r['name'],
+      'ownerId': r['owner_id'],
+      'owner': r['owner'],
+      'iconVersion': r['icon_version'],
+      'updatedAt': r['updated_at'],
+      'deletedAt': r['deleted_at'],
+      'members': members,
+      'hasRules': r['rules_json'] != null,
+    };
+  }
+
+  static const _groupSelect =
+      "SELECT g.id, g.name, g.owner_id, g.icon_version, g.updated_at, "
+      "g.deleted_at, g.rules_json, COALESCE(u.username, '') AS owner "
+      'FROM friend_groups g LEFT JOIN users u ON u.id = g.owner_id ';
+
+  Future<Response> _adminGroups(Request request) async {
+    final p = request.url.queryParameters;
+    final status = p['status']; // active | deleted | all(default)
+    final q = (p['q'] ?? '').trim();
+    final where = <String>[
+      if (status == 'active') 'g.deleted_at IS NULL',
+      if (status == 'deleted') 'g.deleted_at IS NOT NULL',
+      if (q.isNotEmpty)
+        '(g.name LIKE ?1 OR g.id = ?2 OR u.username LIKE ?1 OR u.display_name LIKE ?1)',
+    ];
+    final rows = db.select(
+      '$_groupSelect${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} '}'
+      'ORDER BY g.updated_at DESC LIMIT $adminPageSize '
+      'OFFSET ${_int(request, 'offset', 0).clamp(0, 1 << 30)}',
+      [
+        if (q.isNotEmpty) ...['%$q%', q],
+      ],
+    );
+    return _json({
+      'groups': [for (final r in rows) _adminGroupRow(r)],
+    });
+  }
+
+  Future<Response> _adminGroup(Request request, String id) async {
+    final r = db.select('${_groupSelect}WHERE g.id = ?', [id]).firstOrNull;
+    if (r == null) return _bad('冇呢個圈子', code: 'NOT_FOUND', status: 404);
+    final memberRows = db.select(
+      'SELECT m.member_user_id, u.username, u.display_name '
+      'FROM friend_group_members m '
+      'LEFT JOIN users u ON u.id = m.member_user_id '
+      'WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE',
+      [id],
+    );
+    Object? rules;
+    final rawRules = r['rules_json'] as String?;
+    if (rawRules != null) {
+      try {
+        rules = jsonDecode(rawRules);
+      } catch (_) {
+        rules = rawRules;
+      }
+    }
+    return _json({
+      ..._adminGroupRow(r),
+      'rulesJson': rules,
+      'memberIds': [for (final m in memberRows) m['member_user_id']],
+      'memberUsers': [
+        for (final m in memberRows)
+          {
+            'id': m['member_user_id'],
+            'username': m['username'],
+            'displayName': m['display_name'],
+          },
+      ],
+    });
+  }
+
+  Future<Response> _adminUpdateGroup(Request request, String id) async {
+    if (!Api._idPattern.hasMatch(id)) {
+      return _bad('圈子 id 無效');
+    }
+    final existing =
+        db.select('SELECT * FROM friend_groups WHERE id = ?', [id]).firstOrNull;
+    if (existing == null) {
+      return _bad('冇呢個圈子', code: 'NOT_FOUND', status: 404);
+    }
+    if (existing['deleted_at'] != null) {
+      return _bad('圈子已刪除，唔可以改', code: 'DELETED', status: 409);
+    }
+    final body = _body(request, await request.readAsString());
+    if (body == null) return _bad('JSON 無效');
+
+    final before = await _adminGroupSnapshot(id);
+    var name = existing['name'] as String;
+    if (body.containsKey('name')) {
+      final n = (body['name'] as String?)?.trim() ?? '';
+      if (n.isEmpty || n.length > 40) return _bad('名稱要 1–40 字');
+      name = n;
+    }
+
+    var ownerId = existing['owner_id'] as String;
+    if (body.containsKey('ownerId')) {
+      final oid = body['ownerId']?.toString() ?? '';
+      if (!Api._idPattern.hasMatch(oid)) return _bad('擁有者 id 無效');
+      final ou = db.select(
+          'SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL', [oid]);
+      if (ou.isEmpty) return _bad('擁有者唔存在', code: 'NOT_FOUND', status: 404);
+      ownerId = oid;
+    }
+
+    String? rulesStr = existing['rules_json'] as String?;
+    if (body.containsKey('rulesJson')) {
+      final rulesJson = body['rulesJson'];
+      if (rulesJson == null) {
+        rulesStr = null;
+      } else if (rulesJson is String) {
+        rulesStr = rulesJson;
+      } else if (rulesJson is Map) {
+        rulesStr = jsonEncode(rulesJson);
+      } else {
+        return _bad('預設玩法無效');
+      }
+      if (rulesStr != null && rulesStr.length > 4000) {
+        return _bad('預設玩法太大');
+      }
+    }
+
+    Set<String>? memberIds;
+    if (body.containsKey('memberIds')) {
+      memberIds = <String>{ownerId};
+      for (final m in (body['memberIds'] as List? ?? const [])) {
+        final mid = m?.toString() ?? '';
+        if (!Api._idPattern.hasMatch(mid)) return _bad('成員 id 無效');
+        memberIds.add(mid);
+      }
+      if (memberIds.length > 200) return _bad('成員太多');
+    }
+
+    final now = _clock().millisecondsSinceEpoch;
+    db.execute('BEGIN');
+    try {
+      db.execute(
+        'UPDATE friend_groups SET name = ?, owner_id = ?, rules_json = ?, '
+        'updated_at = ? WHERE id = ?',
+        [name, ownerId, rulesStr, now, id],
+      );
+      if (memberIds != null) {
+        db.execute(
+            'DELETE FROM friend_group_members WHERE group_id = ?', [id]);
+        for (final mid in memberIds) {
+          final ok = db.select(
+              'SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL', [mid]);
+          if (ok.isEmpty) continue;
+          db.execute(
+            'INSERT OR IGNORE INTO friend_group_members '
+            '(group_id, member_user_id) VALUES (?, ?)',
+            [id, mid],
+          );
+        }
+      } else if (ownerId != existing['owner_id']) {
+        // 轉擁有者時確保新擁有者係成員
+        db.execute(
+          'INSERT OR IGNORE INTO friend_group_members '
+          '(group_id, member_user_id) VALUES (?, ?)',
+          [id, ownerId],
+        );
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+
+    final after = await _adminGroupSnapshot(id);
+    _audit(request, 'group.update', target: id, before: before, after: after);
+    final detail = await _adminGroup(request, id);
+    return detail;
+  }
+
+  Future<Map<String, dynamic>> _adminGroupSnapshot(String id) async {
+    final r = db.select('${_groupSelect}WHERE g.id = ?', [id]).firstOrNull;
+    if (r == null) return {};
+    final members = db.select(
+      'SELECT member_user_id FROM friend_group_members WHERE group_id = ?',
+      [id],
+    );
+    return {
+      ..._adminGroupRow(r),
+      'rulesJson': r['rules_json'],
+      'memberIds': [for (final m in members) m['member_user_id']],
+    };
+  }
+
+  Future<Response> _adminDeleteGroup(Request request, String id) async {
+    if (!Api._idPattern.hasMatch(id)) {
+      return _bad('圈子 id 無效');
+    }
+    final existing =
+        db.select('SELECT * FROM friend_groups WHERE id = ?', [id]).firstOrNull;
+    if (existing == null) {
+      return _json({'deleted': true, 'id': id});
+    }
+    if (existing['deleted_at'] != null) {
+      return _json({'deleted': true, 'id': id, 'updatedAt': existing['deleted_at']});
+    }
+    final before = await _adminGroupSnapshot(id);
+    final now = _clock().millisecondsSinceEpoch;
+    db.execute(
+      'UPDATE friend_groups SET deleted_at = ?, updated_at = ? WHERE id = ?',
+      [now, now, id],
+    );
+    db.execute('DELETE FROM friend_group_members WHERE group_id = ?', [id]);
+    _removeGroupIconFiles(id);
+    db.execute(
+      'UPDATE friend_groups SET icon_version = NULL WHERE id = ?',
+      [id],
+    );
+    _audit(request, 'group.delete', target: id, before: before);
+    return _json({'deleted': true, 'id': id, 'updatedAt': now});
+  }
+
 }

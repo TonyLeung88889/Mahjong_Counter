@@ -42,11 +42,34 @@ class Candidate {
 /// 登入咗嘅帳號（開枱「自己」用）。
 typedef SelfAccount = ({String id, String name, String username});
 
+/// 恰好一個未連結帳號、同名嘅本機玩家。
+///
+/// 加好友／圈子 hydrate 以前會另開一個連結帳號嘅本機列，舊嘅同名「本機玩家」
+/// 仲留低，開枱就好似「本機玩家入面有新加入嘅好友」。只喺唯一匹配先重用，
+/// 避免兩個都叫「阿明」嘅人誤併。
+String? uniqueUnlinkedLocalId({
+  required String name,
+  required List<({String id, String name})> localPlayers,
+  required Map<String, String> accountLinks,
+  Set<String> usedPlayers = const {},
+}) {
+  final matches = [
+    for (final p in localPlayers)
+      if (!usedPlayers.contains(p.id) &&
+          accountLinks[p.id] == null &&
+          p.name == name)
+        p.id,
+  ];
+  return matches.length == 1 ? matches.first : null;
+}
+
 /// 好友（帳號 id, 顯示名）+ 本機玩家 → 候選人清單。
 ///
 /// 有 [me]（登入咗）就排第一個「自己」：連住自己帳號，用返已連結嘅本機玩家；
 /// 未連結就用 [mePlayerHint]（之前揀過嘅「我」，冇連住其他帳號先用）。
 /// 好友排先；已連結本機玩家嘅好友會用返本機 id 同名，唔會出兩次。
+/// 未連結但恰好有一個同名本機玩家，會顯示合併（唔另開「本機玩家」重複）。
+/// **唔會**把 name-only 本機標成好友——`friend: true` 只來自伺服器好友名單。
 List<Candidate> buildCandidates({
   required List<({String id, String name})> localPlayers,
   required Map<String, String> accountLinks,
@@ -82,7 +105,15 @@ List<Candidate> buildCandidates({
   }
   for (final f in friends) {
     if (f.id == me?.id) continue;
-    final pid = byAccount[f.id];
+    var pid = byAccount[f.id];
+    if (pid == null) {
+      pid = uniqueUnlinkedLocalId(
+        name: f.name,
+        localPlayers: localPlayers,
+        accountLinks: accountLinks,
+        usedPlayers: usedPlayers,
+      );
+    }
     if (pid != null) usedPlayers.add(pid);
     out.add(
       Candidate(

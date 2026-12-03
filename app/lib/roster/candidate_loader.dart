@@ -17,8 +17,11 @@ class CandidateLoader {
 
   static const _cacheKey = 'friends_cache';
 
-  /// 好友名單：先用本機快取（即刻有），背景再同伺服器更新；
-  /// 冇快取先等網絡，最多 3 秒。伺服器熄咗都唔會阻住開枱／換人。
+  /// 清好友快取（加／接受／刪好友後叫，下次 load 先拎新名單）。
+  Future<void> clearFriendsCache() => repo.setKv(_cacheKey, '');
+
+  /// 好友名單：有快取先試短等新鮮名單（避免啱啱加嘅好友被當成「本機」）；
+  /// 逾時用快取。冇快取先等最多 3 秒。伺服器熄咗都唔會阻住開枱／換人。
   Future<List<({String id, String name})>> _friends() async {
     final cached = await _cachedFriends();
     final api = this.api;
@@ -27,8 +30,13 @@ class CandidateLoader {
     }
     final fresh = _fetchFriends(api);
     if (cached != null) {
-      fresh.ignore();
-      return cached;
+      try {
+        return await fresh.timeout(const Duration(milliseconds: 900)) ?? cached;
+      } catch (_) {
+        // 背景繼續寫快取，下次就新
+        fresh.ignore();
+        return cached;
+      }
     }
     try {
       return await fresh.timeout(const Duration(seconds: 3)) ?? const [];
@@ -57,7 +65,7 @@ class CandidateLoader {
 
   Future<List<({String id, String name})>?> _cachedFriends() async {
     final raw = await repo.getKv(_cacheKey);
-    if (raw == null) return null;
+    if (raw == null || raw.isEmpty) return null;
     try {
       return [
         for (final m in (jsonDecode(raw) as List).cast<Map<String, dynamic>>())
@@ -137,13 +145,85 @@ class CandidateLoader {
   Future<RosterData> loadAll({
     String? exceptSession,
     bool checkBusy = true,
-  }) async =>
-      RosterData(
-        candidates:
-            await load(exceptSession: exceptSession, checkBusy: checkBusy),
-        groups: await repo.allGroups(),
-        membership: await repo.groupMembership(),
-      );
+  }) async {
+    await _hydrateGuildMembersFromServer();
+    return RosterData(
+      candidates:
+          await load(exceptSession: exceptSession, checkBusy: checkBusy),
+      groups: await repo.allGroups(),
+      membership: await repo.groupMembership(),
+    );
+  }
+
+  /// 用伺服器圈子 `members` 補齊非好友嘅顯示名／本機連結（名單＋頭像先跟到）。
+  ///
+  /// **唔可以**覆蓋本機尚未上傳（dirty）嘅成員改動——否則好友頁
+  /// 「編輯分類／加人」儲存後 `_reload` 會即刻用伺服器舊名單蓋走剛加嘅人，
+  /// 再 sync 仲會把錯名單推上雲。
+  Future<void> _hydrateGuildMembersFromServer() async {
+    final api = this.api;
+    if (api == null || api.me == null || !api.hasServer) return;
+    try {
+      final remote = await api.listGroups().timeout(const Duration(seconds: 4));
+      final links = await repo.accountLinks();
+      final byAccount = {for (final e in links.entries) e.value: e.key};
+      var mePid = await repo.mePlayerId();
+      if (mePid == null) return;
+      byAccount[api.me!.id] = mePid;
+      final dirtyIds = await repo.dirtyGroupIds();
+      for (final g in remote) {
+        if (g['deletedAt'] != null) continue;
+        final gid = g['id'] as String?;
+        if (gid == null) continue;
+        final members = (g['members'] as List? ?? const []);
+        final localMembers = <String>{mePid};
+        for (final raw in members) {
+          if (raw is! Map) continue;
+          final accountId = raw['id']?.toString();
+          if (accountId == null || accountId.isEmpty) continue;
+          final dn = (raw['displayName'] as String?)?.trim();
+          final un = (raw['username'] as String?)?.trim();
+          final display = (dn != null && dn.isNotEmpty)
+              ? dn
+              : (un != null && un.isNotEmpty ? un : '牌友');
+          var pid = byAccount[accountId];
+          if (pid == null) {
+            // 恰好一個同名未連結本機 → 重用，唔好另開「新本機玩家」扮好友
+            final locals = await repo.allPlayers();
+            final links = await repo.accountLinks();
+            final reuse = uniqueUnlinkedLocalId(
+              name: display,
+              localPlayers: [for (final p in locals) (id: p.id, name: p.name)],
+              accountLinks: links,
+              usedPlayers: byAccount.values.toSet(),
+            );
+            pid = reuse ?? repo.newId();
+            await repo.upsertPlayer(Player(id: pid, name: display));
+            await repo.linkAccount(pid, accountId);
+            byAccount[accountId] = pid;
+          } else if (display != '牌友') {
+            await repo.upsertPlayer(Player(id: pid, name: display));
+          }
+          localMembers.add(pid);
+        }
+        // 只補成員／名；唔走 upsertSyncedGroup（會清 dirty／icon_pending）。
+        final groups = await repo.allGroups();
+        final local = groups.where((x) => x.id == gid).firstOrNull;
+        if (local == null) continue;
+        // dirty：本機較新（例如啱啱加咗好友入圈子），唔好 replace。
+        if (!dirtyIds.contains(gid)) {
+          await repo.replaceGroupMembers(gid, localMembers);
+        }
+        await repo.setGroupOwnershipFlags(
+          gid,
+          ownerId: g['ownerId'] as String?,
+          iAmOwner: g['iAmOwner'] == true,
+        );
+      }
+    } catch (_) {
+      // 離線／逾時：用本機名單
+    }
+  }
 
   /// 將候選人放入某幾個分類；未有本機紀錄嘅好友會先開一個連結帳號嘅本機玩家。
   Future<Candidate> setGroups(Candidate c, Set<String> groupIds) async {
@@ -179,11 +259,24 @@ class CandidateLoader {
   }
 
   /// 將揀咗嘅人變成 [Player]（未打過嘅好友開新本機玩家）並連結帳號。
+  ///
+  /// 好友未有本機 id 時：若恰好有一個同名、未連結帳號嘅本機玩家，重用佢
+  /// （避免「本機玩家」仲留住啱啱加嘅好友）。**唔會**為 name-only 開好友關係。
   Future<Player> materialize(Candidate? c, String typedName) async {
     if (c == null) {
       return Player(id: repo.newId(), name: typedName);
     }
-    final p = Player(id: c.playerId ?? repo.newId(), name: c.name);
+    var pid = c.playerId;
+    if (pid == null && c.accountId != null) {
+      final locals = await repo.allPlayers();
+      final links = await repo.accountLinks();
+      pid = uniqueUnlinkedLocalId(
+        name: c.name,
+        localPlayers: [for (final p in locals) (id: p.id, name: p.name)],
+        accountLinks: links,
+      );
+    }
+    final p = Player(id: pid ?? repo.newId(), name: c.name);
     await repo.upsertPlayer(p);
     if (c.accountId != null) await repo.linkAccount(p.id, c.accountId);
     // 「自己」：記低邊個本機玩家係我（個人檔／統計用）

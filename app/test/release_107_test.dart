@@ -204,6 +204,10 @@ void main() {
         expect(find.text('@tony'), findsWidgets);
         expect(find.text('自己：'), findsWidgets);
 
+        // 座位唔再預填示範名：先喺南位打「阿明」，再撳「自己」對調。
+        await tester.enterText(find.byKey(const ValueKey('seat-1')), '阿明');
+        await settle(tester);
+        expect(seatText(tester, 1), '阿明');
         // 南位撳「自己」→ 自己去南，原本南位（阿明）去東
         await tester
             .ensureVisible(find.byKey(const ValueKey('pick-self')).at(1));
@@ -216,8 +220,13 @@ void main() {
                 .where((t) => t == '大文'),
             hasLength(1));
 
-        await tester.ensureVisible(find.text('開始記分（寫入資料庫）'));
-        await tester.tap(find.text('開始記分（寫入資料庫）'));
+        // 其餘空位打名先開得局（唔再預填阿強／阿美）
+        await tester.enterText(find.byKey(const ValueKey('seat-2')), '阿強');
+        await tester.enterText(find.byKey(const ValueKey('seat-3')), '阿美');
+        await settle(tester);
+
+        await tester.ensureVisible(find.text('開始記分'));
+        await tester.tap(find.text('開始記分'));
         await settle(tester);
         expect(find.byType(TableScreen), findsOneWidget);
         for (final w in seatWinds) {

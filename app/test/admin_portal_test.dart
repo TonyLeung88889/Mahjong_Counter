@@ -16,6 +16,7 @@ import 'package:mahjong_counter/net/server_config.dart';
 import 'package:mahjong_counter/screens/admin/admin_portal_screen.dart';
 import 'package:mahjong_counter/screens/profile_screen.dart';
 import 'package:mahjong_counter/theme.dart';
+import 'package:mahjong_counter/tutorial/tutorial.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -27,8 +28,8 @@ class FakeAdmin implements AdminBackend {
   String password = 'right';
 
   static final _sensitive = RegExp(
-      r'^(POST /admin/users/[^/]+/premium|DELETE /admin/(users|sessions)/|'
-      r'PATCH /admin/db/|DELETE /admin/db/|POST /admin/db/execute)');
+      r'^(POST /admin/users/[^/]+/premium|DELETE /admin/(users|sessions|groups)/|'
+      r'PATCH /admin/(db|groups)/|DELETE /admin/db/|POST /admin/db/execute)');
 
   @override
   Future<Map<String, dynamic>> request(String method, String path,
@@ -63,6 +64,8 @@ class FakeAdmin implements AdminBackend {
         'liveGames': 3,
         'gamesToday': 42,
         'disabled': 1,
+        'groups': 7,
+        'groupsDeleted': 1,
         'premiumRequired': true,
         'health': {'ok': true, 'uptimeSeconds': 7200, 'dbBytes': 123456},
         'backlog': {
@@ -145,6 +148,42 @@ class FakeAdmin implements AdminBackend {
           },
         },
       };
+    }
+    if (key == 'GET /admin/groups') {
+      return {
+        'groups': [
+          {
+            'id': 'grp1',
+            'name': long,
+            'owner': 'ming',
+            'ownerId': 'u2',
+            'members': 3,
+            'hasRules': true,
+            'updatedAt': 0,
+          },
+        ],
+      };
+    }
+    if (key == 'GET /admin/groups/grp1') {
+      return {
+        'id': 'grp1',
+        'name': long,
+        'owner': 'ming',
+        'ownerId': 'u2',
+        'members': 2,
+        'hasRules': true,
+        'updatedAt': 0,
+        'memberIds': ['u2', 'u1'],
+        'memberUsers': [
+          {'id': 'u2', 'username': 'ming', 'displayName': '明'},
+          {'id': 'u1', 'username': 'alice', 'displayName': long},
+        ],
+        'rulesJson': {'base': 10},
+      };
+    }
+    if (key.startsWith('PATCH /admin/groups/') ||
+        key.startsWith('DELETE /admin/groups/')) {
+      return {'ok': true, 'id': 'grp1', 'name': '改咗名', 'deleted': true};
     }
     if (key == 'GET /admin/entitlements') {
       return {
@@ -292,6 +331,7 @@ void main() {
 
   group('入口', () {
     Future<void> pumpProfile(WidgetTester tester, {required bool admin}) async {
+      suppressAutoTutorial = true;
       SharedPreferences.setMockInitialValues({
         'me_cache': jsonEncode({
           'id': 'u1',
@@ -323,7 +363,25 @@ void main() {
               () => Future<void>.delayed(const Duration(milliseconds: 30)));
           await tester.pump(const Duration(milliseconds: 300));
         }
-      }, () => MockClient((_) async => http.Response('{}', 200)));
+      }, () => MockClient((req) async {
+            final path = req.url.path;
+            if (path.endsWith('/me/sessions') || path.contains('/sessions')) {
+              return http.Response(jsonEncode({'sessions': []}), 200);
+            }
+            if (path.endsWith('/me') || path.contains('/me?')) {
+              return http.Response(
+                  jsonEncode({
+                    'id': 'u1',
+                    'username': 'ming',
+                    'displayName': '阿明',
+                    'email': 'm@example.com',
+                    'emailVerified': true,
+                    if (admin) 'role': 'admin',
+                  }),
+                  200);
+            }
+            return http.Response(jsonEncode({'ok': true}), 200);
+          }));
     }
 
     testWidgets('普通用戶冇「管理後台」', (tester) async {
@@ -361,9 +419,9 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      testWidgets('六個部分 + 詳情頁', (tester) async {
+      testWidgets('七個部分 + 詳情頁', (tester) async {
         await open(tester);
-        for (final s in ['總覽', '用戶', '牌局', 'Premium／訂閱', '資料庫', '紀錄']) {
+        for (final s in ['總覽', '用戶', '圈子', '牌局', 'Premium／訂閱', '資料庫', '紀錄']) {
           expect(find.byKey(Key('admin-section-$s')), findsOneWidget);
         }
         await into(tester, '總覽');
@@ -376,6 +434,15 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text('admin · 永久'), findsOneWidget);
         expect(find.byKey(const Key('admin-verify-email')), findsOneWidget);
+        await back(tester);
+        await back(tester);
+
+        await into(tester, '圈子');
+        await tester.tap(find.byKey(const Key('admin-group-grp1')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('admin-group-rename')), findsOneWidget);
+        expect(find.byKey(const Key('admin-group-delete')), findsOneWidget);
         await back(tester);
         await back(tester);
 

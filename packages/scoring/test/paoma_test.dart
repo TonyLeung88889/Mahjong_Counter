@@ -30,8 +30,8 @@ void main() {
         horses: 2,
       ));
       expectZero(h.deltas);
-      expect(h.amountOf('a'), 40); // 大數 20 + 10×2
-      expect(h.amountOf('b'), -40);
+      expect(h.amountOf('a'), 60); // 大數 20 + 20×2
+      expect(h.amountOf('b'), -60);
       expect(h.amountOf('c'), 0);
       expect(h.horses, 2);
     });
@@ -44,26 +44,30 @@ void main() {
         horses: 1,
       ));
       expectZero(h.deltas);
-      expect(h.amountOf('c'), 60);
+      expect(h.amountOf('c'), 120); // 每家 大 20 + 20
       for (final id in ['a', 'b', 'd']) {
-        expect(h.amountOf(id), -20);
+        expect(h.amountOf(id), -40);
       }
       expect(s.standings()['c']!.zimo, 1);
     });
 
-    test('讀法「都俾大」：自摸每家俾 2×底', () {
-      final s = paoma(const PaomaRules(reading: StakeReading.allHigh));
-      final h = s.record(const HandDraft(
+    test('預設：出銃／自摸都俾大；0 馬只收大數', () {
+      final s = paoma();
+      final z = s.record(const HandDraft(
           type: HandType.selfDraw, winnerIds: ['a'], horses: 0));
-      expect(h.amountOf('a'), 60);
-      expect(h.amountOf('b'), -20);
+      expect(z.amountOf('a'), 60);
+      expect(z.amountOf('b'), -20);
+      final d = s.record(const HandDraft(
+          type: HandType.discard, winnerIds: ['c'], discarderId: 'd'));
+      expect(d.amountOf('c'), 20);
+      expect(d.amountOf('d'), -20);
     });
 
     test('馬倍數模式：每中一隻馬多一份', () {
       const r = PaomaRules(horseMode: HorseMode.multiply, stake: 10);
-      expect(r.selfDrawEach(0), 10);
-      expect(r.selfDrawEach(3), 40);
-      expect(r.selfDrawEach(99), 50); // 唔會多過翻馬數（4）
+      expect(r.selfDrawEach(0), 20);
+      expect(r.selfDrawEach(3), 80);
+      expect(r.selfDrawEach(99), 100); // 唔會多過翻馬數（4）
       expect(r.discardPayout(1), 40); // 大數 20 × 2
       final s = paoma(r);
       final h = s.record(const HandDraft(
@@ -71,7 +75,7 @@ void main() {
         winnerIds: ['b'],
         horses: 3,
       ));
-      expect(h.amountOf('b'), 120);
+      expect(h.amountOf('b'), 240);
       expectZero(h.deltas);
     });
 
@@ -83,8 +87,8 @@ void main() {
         discarderId: 'd',
         horses: 1,
       ));
-      expect(h.amountOf('d'), -60);
-      expect(h.amountOf('a'), 60);
+      expect(h.amountOf('d'), -120); // 自摸每家 40 × 3
+      expect(h.amountOf('a'), 120);
       expectZero(h.deltas);
     });
 
@@ -255,19 +259,19 @@ void main() {
       expect(n.stakeHigh, 100);
       expect(n.horses, 6);
       expect(n.reading, StakeReading.allHigh);
-      expect(n.perHorse, 50);
+      expect(n.perHorse, 100); // 一個大
       expect(n.kongDiscard, 150);
       expect(n.kongExposedEach, 50);
       expect(n.kongConcealedEach, 100);
       expect(n.pigEach, 50);
     });
 
-    test('三種讀法', () {
+    test('三種讀法（引擎仍支援；開枱固定都俾大）', () {
       const b = 10;
       expect(const PaomaRules(stake: b).discardShare, 20);
-      expect(const PaomaRules(stake: b).selfDrawShare, 10);
-      const all = PaomaRules(stake: b, reading: StakeReading.allHigh);
-      expect([all.discardShare, all.selfDrawShare], [20, 20]);
+      expect(const PaomaRules(stake: b).selfDrawShare, 20);
+      const disc = PaomaRules(stake: b, reading: StakeReading.discardHigh);
+      expect([disc.discardShare, disc.selfDrawShare], [20, 10]);
       const inv = PaomaRules(stake: b, reading: StakeReading.selfDrawHigh);
       expect([inv.discardShare, inv.selfDrawShare], [10, 20]);
     });
@@ -275,7 +279,10 @@ void main() {
     test('麻雀數簿 5/10 算例：埋單 阿強 +10、阿芬 −10', () {
       // 出銃者付 10；自摸三家各付 5；每中一馬每個付錢嘅人多付 5；
       // 暗槓三家各付 5；大明槓（放槓）由打出嘅人付 10。
+      // 數簿例用舊讀法（出銃大／自摸細、每馬＝底）；新開枱預設唔係呢套。
       final r = PaomaRules.forStake(5).copyWith(
+        reading: StakeReading.discardHigh,
+        perHorse: 5,
         kongConcealedEach: 5,
         kongDiscard: 10,
       );

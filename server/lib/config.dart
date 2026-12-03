@@ -8,6 +8,7 @@ import 'auth/id_tokens.dart';
 import 'billing/rtdn_auth.dart';
 import 'billing/store_clients.dart';
 import 'mail/mailer.dart';
+import 'push/push_sender.dart';
 
 /// SMTP 預設 port。
 const smtpStartTlsPort = 587;
@@ -167,6 +168,14 @@ class ServerConfig {
     }
   }
 
+  /// G-P1-04 產品 FCM：`FCM_SERVER_KEY`（Legacy HTTP）。缺＝dry-run log，唔 fail 業務。
+  /// 唔好同 Billing RTDN 混；密鑰只放 Mini .env。
+  PushSender get pushSender {
+    final key = _get('FCM_SERVER_KEY');
+    if (key != null) return FcmLegacyPushSender(serverKey: key);
+    return LoggingPushSender();
+  }
+
   /// 啟動時印出邊啲未設定（唔印任何密鑰）。
   List<String> get missing => [
         if (googleIds == null) 'GOOGLE_CLIENT_IDS（Google 登入停用）',
@@ -181,5 +190,7 @@ class ServerConfig {
           'MAIL_PROVIDER／RESEND_API_KEY 或 SMTP_*／MAIL_FROM'
               '（寄信停用：唔可以註冊新帳號）',
         if (mailer is LogMailer) 'MAIL_PROVIDER=log（只係印出驗證碼，唔好用喺正式）',
+        if (!pushSender.configured)
+          'FCM_SERVER_KEY（產品推播 dry-run；G-P1-04 實機要配）',
       ];
 }

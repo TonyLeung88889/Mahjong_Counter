@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:scoring/scoring.dart' show GameSession, encodeSession;
+import 'package:scoring/scoring.dart' show GameSession, Player, encodeSession;
+import '../poker/poker_state.dart';
 
 import '../data/game_repository.dart';
+import '../data/models.dart';
+import '../roster/candidates.dart';
 import '../live/host_control.dart';
 import '../net/api_client.dart';
 import '../stats/session_stats.dart';
@@ -85,6 +88,35 @@ class SyncService {
         await repo.setKv(profilePendingKey, null);
       }
 
+      // §33 poker action outbox（client_id 去重上傳）。
+      for (final row in await repo.pendingPokerActions()) {
+        final sid = row['session_id'] as String;
+        final cid = row['client_id'] as String;
+        try {
+          final action =
+              jsonDecode(row['action_json'] as String) as Map<String, dynamic>;
+          action['client_id'] = cid;
+          action['seq'] = row['seq'];
+          action['player_id'] = row['player_id'];
+          await api.postPokerAction(sid, action);
+          await repo.clearPokerAction(sid, cid);
+        } on ApiException catch (e) {
+          if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) {
+            rethrow;
+          }
+          if (e.code == 'NOT_YOUR_ACTION' ||
+              e.isNotHost ||
+              e.isForbiddenOrMissing) {
+            await repo.clearPokerAction(sid, cid);
+            // 標記俾 GameController 撤回樂觀一手，避免幽靈 pot／turn（G-P1-06）
+            final code = e.code == 'MIN_RAISE'
+                ? 'MIN_RAISE'
+                : (e.isNotHost ? 'NOT_HOST' : (e.code ?? 'NOT_YOUR_ACTION'));
+            await repo.setKv('poker_action_rejected:$sid', code);
+          }
+        } catch (_) {}
+      }
+
       // 先推刪除（tombstone），咁就唔會再上傳返已刪嘅場。
       for (final id in await repo.tombstonedIds()) {
         try {
@@ -110,15 +142,25 @@ class SyncService {
         for (final r in records.where((r) => pending.contains(r.id))) {
           try {
             final game = await repo.loadSession(r.id);
-            await api.putSession(
+            Map<String, dynamic>? pokerJson;
+            final pokerRaw = await repo.getKv(pokerStateKey(r.id));
+            if (pokerRaw != null && pokerRaw.isNotEmpty) {
+              try {
+                pokerJson = jsonDecode(pokerRaw) as Map<String, dynamic>;
+              } catch (_) {}
+            }
+            final put = await api.putSession(
               r.id,
               uploadPayload(
                 r,
                 links,
                 live: live.contains(r.id),
                 game: game,
+                poker: pokerJson,
               ),
             );
+            final jc = put['joinCode'] as String?;
+            if (jc != null) await repo.saveJoinCode(r.id, jc);
             await repo.markSynced(r.id, generation: gens[r.id]);
             uploaded += 1;
           } on ApiException catch (e) {
@@ -143,10 +185,16 @@ class SyncService {
             }
             // 有人喺另一場進行中（409）：記低邊個，留低下次再試。
             if (e.isInLiveGame) conflicts[r.id] = e.busyUserIds;
+            // G-P1-03：中途改 jackpot* → SESSION_LOCKED；唔 markSynced，下次用本機鎖死後再試。
+            // （本機 rules 已 final；理論上唔會再傳偷改，留作防禦。）
+            if (e.isSessionLocked) continue;
             // 例如有人未加好友（403）：留低下次再試，繼續其他場。
           }
         }
       }
+
+      await syncGroups();
+      await syncRulesPresets();
 
       final links = await repo.accountLinks();
       for (final entry in links.entries) {
@@ -230,6 +278,233 @@ class SyncService {
     }
   }
 
+  /// 推／拉好友分類（名、成員帳號、圖示）。私人，只跟自己帳號。
+  Future<void> syncGroups() async {
+    final me = api.me;
+    if (me == null) return;
+
+    for (final id in await repo.groupTombstones()) {
+      try {
+        await api.deleteRemoteGroup(id);
+        await repo.clearGroupTombstone(id);
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+        await repo.clearGroupTombstone(id);
+      }
+    }
+
+    final links = await repo.accountLinks();
+    final memberMap = await repo.groupMemberIds();
+    for (final row in await repo.dirtyGroups()) {
+      final id = row['id'] as String;
+      final name = row['name'] as String;
+      final updatedAt = (row['updated_at'] as int?) ?? 0;
+      final memberAccounts = <String>{
+        for (final pid in memberMap[id] ?? const <String>{})
+          if (links[pid] != null) links[pid]!,
+      };
+      memberAccounts.add(me.id);
+      try {
+        final remote = await api.putGroup(
+          id,
+          name: name,
+          memberIds: memberAccounts.toList(),
+          updatedAt: updatedAt,
+        );
+        final iconPending = (row['icon_pending'] as int?) == 1;
+        if (iconPending) {
+          // Web：BLOB 可能係 List<int>，唔好當冇圖就 delete 伺服器圖示。
+          final bytes = _asBytes(row['icon']);
+          if (bytes == null) {
+            await api.deleteGroupIcon(id);
+            await repo.markGroupSynced(id, clearIconPending: true);
+          } else {
+            final up = await api.uploadGroupIcon(id, bytes);
+            await repo.markGroupSynced(
+              id,
+              iconVersion: (up['iconVersion'] as num?)?.toInt(),
+              clearIconPending: true,
+            );
+          }
+        } else {
+          await repo.markGroupSynced(
+            id,
+            iconVersion: (remote['iconVersion'] as num?)?.toInt(),
+          );
+        }
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+      }
+    }
+
+    final remoteGroups = await api.listGroups();
+    final byAccount = <String, String>{
+      for (final e in links.entries) e.value: e.key,
+    };
+    var mePid = await repo.mePlayerId();
+    if (mePid == null) {
+      mePid = repo.newId();
+      await repo.upsertPlayer(Player(id: mePid, name: me.displayName));
+      await repo.setMePlayerId(mePid);
+      await repo.linkAccount(mePid, me.id);
+    }
+    byAccount[me.id] = mePid;
+
+    final nameByAccount = <String, String>{me.id: me.displayName};
+    try {
+      final fl = await api.friends();
+      for (final u in [...fl.friends, ...fl.incoming, ...fl.outgoing]) {
+        nameByAccount[u.id] = u.displayName;
+      }
+    } on ApiException {
+      // ignore
+    }
+
+    for (final g in remoteGroups) {
+      final id = g['id'] as String?;
+      if (id == null) continue;
+      if (g['deletedAt'] != null) {
+        await repo.applyRemoteGroupDeleted(id);
+        continue;
+      }
+      final name = (g['name'] as String?) ?? '';
+      final updatedAt = (g['updatedAt'] as num?)?.toInt() ?? 0;
+      final iconVersion = (g['iconVersion'] as num?)?.toInt();
+      final memberIds = [
+        for (final m in (g['memberIds'] as List? ?? const [])) m.toString()
+      ];
+      // 圈子 members 有非好友嘅顯示名——唔好一律叫「牌友」。
+      for (final raw in (g['members'] as List? ?? const [])) {
+        if (raw is! Map) continue;
+        final mid = raw['id']?.toString();
+        if (mid == null || mid.isEmpty) continue;
+        final dn = (raw['displayName'] as String?)?.trim();
+        final un = (raw['username'] as String?)?.trim();
+        if (dn != null && dn.isNotEmpty) {
+          nameByAccount[mid] = dn;
+        } else if (un != null && un.isNotEmpty) {
+          nameByAccount[mid] = un;
+        }
+      }
+
+      final localMembers = <String>{mePid};
+      for (final accountId in memberIds) {
+        var pid = byAccount[accountId];
+        final display = nameByAccount[accountId] ?? '牌友';
+        if (pid == null) {
+          // 同名未連結本機恰好一個 → 重用，唔另開列扮「新好友」
+          final locals = await repo.allPlayers();
+          final links = await repo.accountLinks();
+          final reuse = uniqueUnlinkedLocalId(
+            name: display,
+            localPlayers: [for (final x in locals) (id: x.id, name: x.name)],
+            accountLinks: links,
+            usedPlayers: byAccount.values.toSet(),
+          );
+          pid = reuse ?? repo.newId();
+          await repo.upsertPlayer(Player(id: pid, name: display));
+          await repo.linkAccount(pid, accountId);
+          byAccount[accountId] = pid;
+        } else if (display != '牌友') {
+          // 更新舊時同步嘅「牌友」佔位名
+          await repo.upsertPlayer(Player(id: pid, name: display));
+        }
+        localMembers.add(pid);
+      }
+
+      Uint8List? icon;
+      SavedGroup? local;
+      for (final x in await repo.allGroups()) {
+        if (x.id == id) {
+          local = x;
+          break;
+        }
+      }
+      final needIcon = iconVersion != null &&
+          (local == null || local.iconVersion != iconVersion);
+      if (needIcon) {
+        try {
+          icon = await api.fetchGroupIcon(id);
+        } on ApiException {
+          icon = null;
+        }
+      }
+
+      await repo.upsertSyncedGroup(
+        id: id,
+        name: name,
+        updatedAt: updatedAt,
+        iconVersion: iconVersion,
+        icon: icon,
+        rulesJson: g['rulesJson'] as String?,
+        memberPlayerIds: localMembers,
+        ownerId: g['ownerId'] as String?,
+        iAmOwner: g['iAmOwner'] == true,
+      );
+    }
+  }
+
+  Future<void> syncRulesPresets() async {
+    if (api.me == null) return;
+
+    for (final id in await repo.rulesPresetTombstones()) {
+      try {
+        await api.deleteRemoteRulesPreset(id);
+        await repo.clearRulesPresetTombstone(id);
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+        await repo.clearRulesPresetTombstone(id);
+      }
+    }
+
+    for (final row in await repo.dirtyRulesPresets()) {
+      final id = row['id'] as String;
+      final deletedAt = row['deleted_at'] as int?;
+      try {
+        if (deletedAt != null) {
+          await api.deleteRemoteRulesPreset(id);
+          await repo.clearRulesPresetTombstone(id);
+          await repo.markRulesPresetSynced(id);
+          continue;
+        }
+        final remote = await api.putRulesPreset(
+          id,
+          name: row['name'] as String,
+          rulesJson: row['rules_json'] as String,
+          updatedAt: (row['updated_at'] as int?) ?? 0,
+        );
+        await repo.markRulesPresetSynced(
+          id,
+          updatedAt: (remote['updatedAt'] as num?)?.toInt(),
+        );
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+      }
+    }
+
+    final remote = await api.listRulesPresets();
+    for (final g in remote) {
+      final id = g['id'] as String?;
+      if (id == null) continue;
+      final rulesJson = g['rulesJson'];
+      String rulesStr;
+      if (rulesJson is String) {
+        rulesStr = rulesJson;
+      } else if (rulesJson is Map) {
+        rulesStr = jsonEncode(rulesJson);
+      } else {
+        continue;
+      }
+      await repo.applyRemoteRulesPreset(
+        id: id,
+        name: (g['name'] as String?) ?? '',
+        rulesJson: rulesStr,
+        updatedAt: (g['updatedAt'] as num?)?.toInt() ?? 0,
+        deletedAt: (g['deletedAt'] as num?)?.toInt(),
+      );
+    }
+  }
+
   Future<Uint8List?> remoteAvatar(String userId) async {
     if (_remoteAvatarCache.containsKey(userId)) {
       return _remoteAvatarCache[userId];
@@ -257,8 +532,9 @@ Map<String, dynamic> uploadPayload(
   Map<String, String> accountLinks, {
   bool live = false,
   GameSession? game,
+  Map<String, dynamic>? poker,
 }) {
-  final encoded = game == null ? null : encodeSession(game);
+  final encoded = game == null ? null : encodeSession(game, poker: poker);
   final fits = encoded != null &&
       utf8.encode(jsonEncode(encoded)).length <= maxGameUploadBytes;
   return {
@@ -267,6 +543,7 @@ Map<String, dynamic> uploadPayload(
     if (r.mode != null) 'mode': r.mode!.name,
     'title': r.title,
     'groupName': r.groupName,
+    if (r.groupId != null) 'groupId': r.groupId,
     'startedAt': r.startedAt.millisecondsSinceEpoch,
     // 找數完場：一定要帶 settledAt，伺服器先會清 live_seats 同標完場。
     if (!live && r.settledAt != null)
@@ -336,6 +613,7 @@ SessionRecord recordFromServer(
     id: sid,
     title: s['title'] as String? ?? '牌局',
     groupName: s['groupName'] as String?,
+    groupId: s['groupId'] as String?,
     startedAt: DateTime.fromMillisecondsSinceEpoch(
       (s['startedAt'] as num).toInt(),
     ),
@@ -397,4 +675,11 @@ Future<MyRecords> loadMyRecords(GameRepository repo, ApiClient api) async {
     records: merged,
     remoteOnly: merged.where((r) => r.remote).length,
   );
+}
+
+Uint8List? _asBytes(Object? v) {
+  if (v == null) return null;
+  if (v is Uint8List) return v.isEmpty ? null : v;
+  if (v is List<int>) return v.isEmpty ? null : Uint8List.fromList(v);
+  return null;
 }

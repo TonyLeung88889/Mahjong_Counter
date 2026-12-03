@@ -1,4 +1,5 @@
 import 'admin/admin_portal_screen.dart';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,7 +8,10 @@ import 'package:scoring/scoring.dart';
 import '../data/game_repository.dart';
 import '../media/avatar_actions.dart';
 import '../net/api_client.dart';
+import '../stats/csv_export.dart';
+import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
+import '../platform/save_file.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/premium_lock.dart';
@@ -16,10 +20,12 @@ import '../widgets/avatar.dart';
 import 'hand_ledger_screen.dart';
 import '../widgets/format.dart';
 import '../widgets/mode_filter_bar.dart';
+import '../widgets/play_style_card.dart';
 import '../widgets/ui.dart';
 import 'account_screen.dart';
 import 'friend_balances_screen.dart';
 import 'friends_screen.dart';
+import 'monthly_report_screen.dart';
 
 enum RecordView { sessions, monthly, yearly }
 
@@ -263,6 +269,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
           onChanged: (m) => setState(() => _mode = m),
         ),
         const SizedBox(height: 12),
+        if (meId != null) ...[
+          PlayStyleCard(
+            key: const Key('my-play-style'),
+            stats: playStyleOf(meId, shown),
+            title: '打法風格',
+          ),
+          const SizedBox(height: 12),
+        ],
         if (summary == null || summary.games == 0)
           const PaperCard(child: Text('未有已找數嘅牌局'))
         else ...[
@@ -280,6 +294,47 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('export-sessions-csv'),
+                onPressed: () async {
+                  final csv = sessionsToCsv(meId!, shown);
+                  await saveDownloadedFile(
+                    '麻雀牌局.csv',
+                    Uint8List.fromList(utf8.encode(csv)),
+                  );
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已匯出每場 CSV')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.download_outlined, size: 18),
+                label: const Text('匯出每場 CSV'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('export-monthly-csv'),
+                onPressed: () async {
+                  final csv = periodStatsToCsv(monthlyStats(meId!, shown));
+                  await saveDownloadedFile(
+                    '麻雀月報.csv',
+                    Uint8List.fromList(utf8.encode(csv)),
+                  );
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已匯出每月 CSV')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.calendar_month_outlined, size: 18),
+                label: const Text('匯出每月 CSV'),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           SegmentedButton<RecordView>(
@@ -312,7 +367,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
               ],
             RecordView.monthly => [
-                for (final p in monthlyStats(meId, shown)) _PeriodRow(p),
+                for (final p in monthlyStats(meId, shown))
+                  _PeriodRow(
+                    p,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MonthlyReportScreen(
+                          meId: meId,
+                          period: p,
+                          records: shown,
+                          repo: widget.repo,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             RecordView.yearly => [
                 for (final p in yearlyStats(meId, shown)) _PeriodRow(p),
@@ -541,14 +609,16 @@ class _SessionRow extends StatelessWidget {
 }
 
 class _PeriodRow extends StatelessWidget {
-  const _PeriodRow(this.p);
+  const _PeriodRow(this.p, {this.onTap});
   final PeriodStat p;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: PaperCard(
+        onTap: onTap,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
@@ -580,6 +650,7 @@ class _PeriodRow extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: MoneyText(p.net, size: 18))),
+            if (onTap != null) const Icon(Icons.chevron_right, size: 20),
           ],
         ),
       ),

@@ -139,6 +139,14 @@ class TableScreen extends StatelessWidget {
                 children: [
                   GoldChip(label: game.rules.name, dark: true),
                   GoldChip(label: '第 ${game.hands.length} 鋪', dark: true),
+                  if (game.rules.jackpotEnabled &&
+                      !game.rules.isPaoma &&
+                      !game.rules.isPoker)
+                    GoldChip(
+                      key: const Key('table-jackpot-pool'),
+                      label: '獎池 \$${game.session.jackpotPool}',
+                      dark: true,
+                    ),
                   Text(
                     game.rules.isPaoma
                         ? '${game.rules.paoma.stakeLabel} · ${game.rules.paoma.horses} 馬'
@@ -170,6 +178,12 @@ class TableScreen extends StatelessWidget {
                   style: TextStyle(color: AppColors.goldSoft),
                 ),
               ),
+            if (host &&
+                !game.session.isSettled &&
+                game.api?.me != null &&
+                game.api!.hasServer &&
+                PremiumScope.unlocked(context))
+              _JoinCodeBanner(sessionId: game.session.id, game: game),
             if (game.error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -596,6 +610,7 @@ class _RecentPreview extends StatelessWidget {
               handHeadline(hand, name),
               if (handScoreLabel(hand, game.rules) != null)
                 handScoreLabel(hand, game.rules)!,
+              if (jackpotLedgerLine(hand) != null) jackpotLedgerLine(hand)!,
             ].join(' '),
           SwapEvent(:final swap) => swapLine(swap),
           ExtraEvent(:final extra) => extraLine(extra, name),
@@ -654,4 +669,100 @@ class _MinHeight extends StatelessWidget {
                 child: SizedBox(height: minHeight, child: child),
               ),
       );
+}
+
+/// 枱主睇／複製房間碼（同步後先有；未有就喺背景再攞）。
+class _JoinCodeBanner extends StatefulWidget {
+  const _JoinCodeBanner({required this.sessionId, required this.game});
+  final String sessionId;
+  final GameController game;
+
+  @override
+  State<_JoinCodeBanner> createState() => _JoinCodeBannerState();
+}
+
+class _JoinCodeBannerState extends State<_JoinCodeBanner> {
+  String? _code;
+  bool _loading = true;
+  bool _alive = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _alive = false;
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final repo = widget.game.repo;
+    var code = await repo.joinCodeOf(widget.sessionId);
+    if (code == null) {
+      if (!mounted || !_alive) return;
+      SyncScope.read(context)?.kick().ignore();
+      // 只踢一次同步；唔輪詢 delay（避免 widget test 留下 pending Timer）
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted || !_alive) return;
+      code = await repo.joinCodeOf(widget.sessionId);
+      if (code == null) {
+        try {
+          final raw = await widget.game.api?.session(widget.sessionId);
+          code = raw?['joinCode'] as String?;
+          if (code != null) await repo.saveJoinCode(widget.sessionId, code);
+        } on Object {
+          // ignore
+        }
+      }
+    }
+    if (!mounted || !_alive) return;
+    setState(() {
+      _code = code;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading && _code == null) {
+      return const Padding(
+        padding: EdgeInsets.only(bottom: 6),
+        child: Text(
+          '房間碼產生中…',
+          style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
+        ),
+      );
+    }
+    if (_code == null) return const SizedBox.shrink();
+    return Padding(
+      key: const Key('join-code-banner'),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: InkWell(
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: _code!));
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('已複製房間碼')),
+            );
+          }
+        },
+        child: Row(
+          children: [
+            const Icon(Icons.vpn_key, color: AppColors.goldSoft, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '房間碼 $_code（撳複製，朋友可入房旁觀）',
+                style: const TextStyle(color: AppColors.goldSoft, fontSize: 13),
+              ),
+            ),
+            const Icon(Icons.copy, color: AppColors.goldSoft, size: 16),
+          ],
+        ),
+      ),
+    );
+  }
 }

@@ -6,6 +6,7 @@ import 'package:scoring/scoring.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
 import 'app_database.dart';
 import 'models.dart';
@@ -144,6 +145,12 @@ class GameRepository {
     }
   }
 
+  /// 持久化德州枱狀態，並標牌局待上傳（live 參與者先睇到 Button／籌碼改動）。
+  Future<void> savePokerState(String sessionId, String encoded) async {
+    await setKv('poker_state:$sessionId', encoded);
+    await _markPending(sessionId);
+  }
+
   /// 「我」係邊個本機玩家。未揀過就用最近一場第一個座位（開枱預設「你」）。
   Future<String?> mePlayerId() async {
     final saved = await getKv('me_player_id');
@@ -186,6 +193,192 @@ LIMIT 1
 
   Future<void> saveLastRules(String? groupId, RuleSet rules) =>
       setKv(lastRulesKey(groupId), jsonEncode(rules.toJson()));
+
+  /// 讀圈子預設玩法（跟分類一齊上雲）；冇就退回本機上次注碼。
+  Future<RuleSet?> defaultRulesFor(String? groupId) async {
+    if (groupId != null) {
+      final rows = await db.query(
+        'groups',
+        columns: ['rules_json'],
+        where: 'id = ?',
+        whereArgs: [groupId],
+      );
+      if (rows.isNotEmpty) {
+        final raw = rows.first['rules_json'] as String?;
+        if (raw != null && raw.isNotEmpty) {
+          try {
+            return RuleSet.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+          } on Object {
+            // fall through
+          }
+        }
+      }
+    }
+    return lastRulesFor(groupId);
+  }
+
+  /// 設定／清除圈子預設玩法（標 dirty 等同步）。
+  Future<void> setGroupDefaultRules(String groupId, RuleSet? rules) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.update(
+      'groups',
+      {
+        'rules_json': rules == null ? null : jsonEncode(rules.toJson()),
+        'updated_at': now,
+        'dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
+    if (rules != null) await saveLastRules(groupId, rules);
+    notifyChanged();
+  }
+
+  // ---------- 自訂快捷玩法 ----------
+
+  Future<List<SavedRulesPreset>> listRulesPresets() async {
+    final rows = await db.query(
+      'rules_presets',
+      where: 'deleted_at IS NULL',
+      orderBy: 'updated_at DESC',
+    );
+    final out = <SavedRulesPreset>[];
+    for (final r in rows) {
+      try {
+        out.add(SavedRulesPreset(
+          id: r['id'] as String,
+          name: r['name'] as String,
+          rules: RuleSet.fromJson(
+              jsonDecode(r['rules_json'] as String) as Map<String, dynamic>),
+          updatedAt: r['updated_at'] as int,
+        ));
+      } on Object {
+        // skip bad row
+      }
+    }
+    return out;
+  }
+
+  Future<SavedRulesPreset> saveRulesPreset({
+    String? id,
+    required String name,
+    required RuleSet rules,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed.length > 40) {
+      throw ArgumentError('名稱要 1–40 字');
+    }
+    final pid = id ?? newId();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert(
+      'rules_presets',
+      {
+        'id': pid,
+        'name': trimmed,
+        'rules_json': jsonEncode(rules.toJson()),
+        'updated_at': now,
+        'deleted_at': null,
+        'dirty': 1,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    notifyChanged();
+    return SavedRulesPreset(
+        id: pid, name: trimmed, rules: rules, updatedAt: now);
+  }
+
+  Future<void> deleteRulesPreset(String id) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.update(
+      'rules_presets',
+      {'deleted_at': now, 'updated_at': now, 'dirty': 1},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    await db.insert(
+      'rules_preset_tombstones',
+      {'preset_id': id, 'deleted_at': now},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    notifyChanged();
+  }
+
+  Future<List<Map<String, Object?>>> dirtyRulesPresets() => db.query(
+        'rules_presets',
+        where: 'dirty = 1',
+      );
+
+  Future<List<String>> rulesPresetTombstones() async {
+    final rows = await db.query('rules_preset_tombstones');
+    return [for (final r in rows) r['preset_id'] as String];
+  }
+
+  Future<void> clearRulesPresetTombstone(String id) async {
+    await db.delete('rules_preset_tombstones',
+        where: 'preset_id = ?', whereArgs: [id]);
+  }
+
+  Future<void> markRulesPresetSynced(String id, {int? updatedAt}) async {
+    await db.update(
+      'rules_presets',
+      {
+        'dirty': 0,
+        'synced_at': DateTime.now().millisecondsSinceEpoch,
+        if (updatedAt != null) 'updated_at': updatedAt,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> applyRemoteRulesPreset({
+    required String id,
+    required String name,
+    required String rulesJson,
+    required int updatedAt,
+    int? deletedAt,
+  }) async {
+    if (deletedAt != null) {
+      await db.delete('rules_presets', where: 'id = ?', whereArgs: [id]);
+      await clearRulesPresetTombstone(id);
+      notifyChanged();
+      return;
+    }
+    final local =
+        await db.query('rules_presets', where: 'id = ?', whereArgs: [id]);
+    if (local.isNotEmpty) {
+      final dirty = (local.first['dirty'] as int?) == 1;
+      final localUpdated = (local.first['updated_at'] as int?) ?? 0;
+      if (dirty && localUpdated > updatedAt) return;
+    }
+    await db.insert(
+      'rules_presets',
+      {
+        'id': id,
+        'name': name,
+        'rules_json': rulesJson,
+        'updated_at': updatedAt,
+        'deleted_at': null,
+        'dirty': 0,
+        'synced_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    notifyChanged();
+  }
+
+  static String joinCodeKey(String sessionId) => 'join_code_$sessionId';
+
+  Future<String?> joinCodeOf(String sessionId) => getKv(joinCodeKey(sessionId));
+
+  Future<void> saveJoinCode(String sessionId, String? code) async {
+    if (code == null || code.isEmpty) {
+      await db
+          .delete('kv', where: 'key = ?', whereArgs: [joinCodeKey(sessionId)]);
+    } else {
+      await setKv(joinCodeKey(sessionId), code);
+    }
+  }
 
   Future<void> linkAccount(String playerId, String? accountId) async {
     if (accountId != null) {
@@ -296,10 +489,11 @@ LIMIT 1
     if (sessions.isEmpty) return [];
     final seatRows = await db.rawQuery(
       '''
-SELECT s.session_id, s.player_id, p.name FROM seats s
+SELECT s.session_id, s.seat_index, s.player_id, p.name FROM seats s
 INNER JOIN players p ON p.id = s.player_id
 INNER JOIN sessions x ON x.id = s.session_id
 WHERE x.status IN ($marks)
+ORDER BY s.session_id, s.seat_index
 ''',
       statuses,
     );
@@ -375,6 +569,72 @@ ORDER BY e.session_id, e.seq
         chong: n(r['chong']),
       );
     }
+
+    // 開枱座位（東＝0）＋逐鋪贏家 → 連莊統計；順便計鋪數。
+    final seatsBySession = <String, List<String>>{};
+    for (final r in seatRows) {
+      final sid = r['session_id'] as String;
+      final idx = r['seat_index'] as int;
+      final list = seatsBySession.putIfAbsent(sid, () => ['', '', '', '']);
+      if (idx >= 0 && idx < 4) list[idx] = r['player_id'] as String;
+    }
+    final handRows = await db.rawQuery(
+      '''
+SELECT h.session_id, h.hand_index, h.winner_ids FROM hands h
+INNER JOIN sessions x ON x.id = h.session_id
+WHERE x.status IN ($marks)
+ORDER BY h.session_id, h.hand_index
+''',
+      statuses,
+    );
+    final handsBySession = <String, List<List<String>>>{};
+    final handCountBySession = <String, int>{};
+    for (final r in handRows) {
+      final sid = r['session_id'] as String;
+      handCountBySession[sid] = (handCountBySession[sid] ?? 0) + 1;
+      List<String> winners = const [];
+      try {
+        final raw = jsonDecode(r['winner_ids'] as String);
+        if (raw is List) {
+          winners = [for (final w in raw) w.toString()];
+        }
+      } catch (_) {}
+      handsBySession.putIfAbsent(sid, () => []).add(winners);
+    }
+    for (final e in handsBySession.entries) {
+      final seats = seatsBySession[e.key];
+      if (seats == null || seats.any((id) => id.isEmpty)) continue;
+      final swapRecs = swapsBySession[e.key] ?? const <SwapRecord>[];
+      final rebuilt = reconstructDealerStats(
+        seatIds: seats,
+        hands: e.value,
+        swaps: [
+          for (final w in swapRecs)
+            (
+              afterHand: w.afterHand,
+              seat: w.seat,
+              outId: w.outId,
+              inId: w.inId,
+            ),
+        ],
+      );
+      final m = counts.putIfAbsent(e.key, () => {});
+      final ids = <String>{
+        ...rebuilt.dealerHands.keys,
+        ...rebuilt.dealerWins.keys,
+        ...m.keys,
+      };
+      for (final pid in ids) {
+        final prev = m[pid] ?? const PlayerCounts();
+        m[pid] = PlayerCounts(
+          hu: prev.hu,
+          zimo: prev.zimo,
+          chong: prev.chong,
+          dealerHands: rebuilt.dealerHands[pid] ?? 0,
+          dealerWins: rebuilt.dealerWins[pid] ?? 0,
+        );
+      }
+    }
     // 槓／追豬計入淨額。
     for (final r in extraRows) {
       final sid = r['session_id'] as String;
@@ -394,6 +654,7 @@ ORDER BY e.session_id, e.seq
           id: s['id'] as String,
           title: s['title'] as String,
           groupName: groups[s['group_id']],
+          groupId: s['group_id'] as String?,
           startedAt: DateTime.fromMillisecondsSinceEpoch(
             s['started_at'] as int,
           ),
@@ -406,6 +667,7 @@ ORDER BY e.session_id, e.seq
           swaps: swapsBySession[s['id']] ?? const [],
           mode: _modeOf(s['rules_json']),
           counts: counts[s['id']] ?? const {},
+          handCount: handCountBySession[s['id'] as String] ?? 0,
           live: s['status'] == SessionStatus.playing.name,
         ),
     ];
@@ -509,19 +771,66 @@ ORDER BY e.session_id, e.seq
 
   Future<List<SavedGroup>> allGroups() async {
     final rows = await db.query('groups', orderBy: 'created_at DESC');
+    final counts = await groupMemberIds();
     return [
       for (final r in rows)
-        SavedGroup(id: r['id'] as String, name: r['name'] as String),
+        SavedGroup(
+          id: r['id'] as String,
+          name: r['name'] as String,
+          iconVersion: r['icon_version'] as int?,
+          updatedAt:
+              (r['updated_at'] as int?) ?? (r['created_at'] as int? ?? 0),
+          hasIcon: r['icon'] != null || r['icon_version'] != null,
+          rulesJson: r['rules_json'] as String?,
+          ownerId: r['owner_id'] as String?,
+          iAmOwner: (r['i_am_owner'] as int?) != 0,
+          memberCount: counts[r['id'] as String]?.length ?? 0,
+        ),
     ];
   }
 
+  Future<Uint8List?> groupIconOf(String groupId) async {
+    final rows = await db.query(
+      'groups',
+      columns: ['icon'],
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
+    if (rows.isEmpty) return null;
+    // Web sqflite 常回 List<int> 而非 Uint8List——同 avatar 用 _blob。
+    return _blob(rows.first['icon']);
+  }
+
+  Future<Map<String, Uint8List>> groupIconsFor(Iterable<String> ids) async {
+    final out = <String, Uint8List>{};
+    for (final id in ids) {
+      final b = await groupIconOf(id);
+      if (b != null) out[id] = b;
+    }
+    return out;
+  }
+
+  /// 開分類：建立者（本機「我」）自動入成員。
   Future<SavedGroup> createGroup(String name) async {
-    final group = SavedGroup(id: newId(), name: name);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final group = SavedGroup(id: newId(), name: name, updatedAt: now);
     await db.insert('groups', {
       'id': group.id,
       'name': group.name,
-      'created_at': DateTime.now().millisecondsSinceEpoch,
+      'created_at': now,
+      'updated_at': now,
+      'dirty': 1,
+      'icon_pending': 0,
+      'i_am_owner': 1,
     });
+    var me = await mePlayerId();
+    if (me == null) {
+      me = newId();
+      await upsertPlayer(Player(id: me, name: '你'));
+      await setMePlayerId(me);
+    }
+    await addMember(group.id, me);
+    notifyChanged();
     return group;
   }
 
@@ -533,6 +842,7 @@ ORDER BY e.session_id, e.seq
           'player_id': playerId,
         },
         conflictAlgorithm: ConflictAlgorithm.ignore);
+    await _touchGroup(groupId);
   }
 
   Future<void> removeMember(String groupId, String playerId) async {
@@ -541,12 +851,17 @@ ORDER BY e.session_id, e.seq
       where: 'group_id = ? AND player_id = ?',
       whereArgs: [groupId, playerId],
     );
+    await _touchGroup(groupId);
   }
 
   Future<void> renameGroup(String groupId, String name) async {
     await db.update(
       'groups',
-      {'name': name},
+      {
+        'name': name,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'dirty': 1,
+      },
       where: 'id = ?',
       whereArgs: [groupId],
     );
@@ -560,11 +875,31 @@ ORDER BY e.session_id, e.seq
     for (final r in rows) {
       await _markPending(r['id'] as String);
     }
+    notifyChanged();
+  }
+
+  /// 設定／清除圈子圖示（本機）；標記待上傳。
+  Future<void> setGroupIcon(String groupId, Uint8List? bytes) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.update(
+      'groups',
+      {
+        'icon': bytes,
+        'icon_version': bytes == null ? null : now,
+        'updated_at': now,
+        'dirty': 1,
+        'icon_pending': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
+    notifyChanged();
   }
 
   /// 刪除分類／圈子：只刪分類同成員關係。舊牌局同對帳保留
-  /// （顯示做「已刪除圈子」）。
+  /// （顯示做「已刪除圈子」）。會留 tombstone 方便通知伺服器。
   Future<void> deleteGroup(String groupId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
       await txn.delete(
         'group_members',
@@ -572,7 +907,38 @@ ORDER BY e.session_id, e.seq
         whereArgs: [groupId],
       );
       await txn.delete('groups', where: 'id = ?', whereArgs: [groupId]);
+      await txn.insert(
+        'group_tombstones',
+        {'group_id': groupId, 'deleted_at': now},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
     });
+    notifyChanged();
+  }
+
+  Future<List<String>> groupTombstones() async {
+    final rows = await db.query('group_tombstones');
+    return [for (final r in rows) r['group_id'] as String];
+  }
+
+  Future<void> clearGroupTombstone(String groupId) async {
+    await db.delete(
+      'group_tombstones',
+      where: 'group_id = ?',
+      whereArgs: [groupId],
+    );
+  }
+
+  Future<void> _touchGroup(String groupId) async {
+    await db.update(
+      'groups',
+      {
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
   }
 
   /// 本機玩家 id → 所屬分類 id。
@@ -587,8 +953,182 @@ ORDER BY e.session_id, e.seq
     return out;
   }
 
+  /// 分類 id → 成員本機玩家 id。
+  Future<void> setGroupOwnershipFlags(
+    String groupId, {
+    String? ownerId,
+    required bool iAmOwner,
+  }) async {
+    await db.update(
+      'groups',
+      {
+        'i_am_owner': iAmOwner ? 1 : 0,
+        if (ownerId != null) 'owner_id': ownerId,
+      },
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
+  }
+
+  /// 只改成員表（唔清 dirty／icon_pending），畀 guild 名單補齊用。
+  Future<void> replaceGroupMembers(
+    String groupId,
+    Set<String> memberPlayerIds,
+  ) async {
+    await db.transaction((txn) async {
+      await txn.delete(
+        'group_members',
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+      );
+      for (final pid in memberPlayerIds) {
+        await txn.insert(
+          'group_members',
+          {'group_id': groupId, 'player_id': pid},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    });
+    notifyChanged();
+  }
+
+  Future<Map<String, Set<String>>> groupMemberIds() async {
+    final rows = await db.query('group_members');
+    final out = <String, Set<String>>{};
+    for (final r in rows) {
+      out
+          .putIfAbsent(r['group_id'] as String, () => {})
+          .add(r['player_id'] as String);
+    }
+    return out;
+  }
+
+  Future<List<Map<String, dynamic>>> dirtyGroups() async {
+    return db.query('groups', where: 'dirty = 1 AND IFNULL(i_am_owner, 1) = 1');
+  }
+
+  /// 本機有未上傳改動嘅圈子 id（含非擁有者機唔應 push 嘅 dirty 標記）。
+  Future<Set<String>> dirtyGroupIds() async {
+    final rows = await db.query(
+      'groups',
+      columns: ['id'],
+      where: 'dirty = 1',
+    );
+    return {for (final r in rows) r['id'] as String};
+  }
+
+  Future<void> markGroupSynced(
+    String groupId, {
+    int? iconVersion,
+    bool clearIconPending = false,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.update(
+      'groups',
+      {
+        'dirty': 0,
+        'synced_at': now,
+        if (iconVersion != null) 'icon_version': iconVersion,
+        if (clearIconPending) 'icon_pending': 0,
+      },
+      where: 'id = ?',
+      whereArgs: [groupId],
+    );
+  }
+
+  /// 由伺服器寫入／更新本機分類（唔標 dirty）。
+  Future<void> upsertSyncedGroup({
+    required String id,
+    required String name,
+    required int updatedAt,
+    int? iconVersion,
+    Uint8List? icon,
+    String? rulesJson,
+    required Set<String> memberPlayerIds,
+    String? ownerId,
+    bool iAmOwner = true,
+  }) async {
+    final existing = await db.query(
+      'groups',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (existing.isNotEmpty) {
+      final dirty = (existing.first['dirty'] as int?) == 1;
+      final localUpdated = (existing.first['updated_at'] as int?) ?? 0;
+      if (dirty && localUpdated > updatedAt) return; // 本機較新，等 push
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prevIcon = existing.isEmpty ? null : existing.first['icon'];
+    final keepIcon = icon ?? _blob(prevIcon);
+    final keepIconVer = iconVersion ??
+        (existing.isEmpty ? null : existing.first['icon_version'] as int?);
+    final createdAt = existing.isEmpty
+        ? updatedAt
+        : (existing.first['created_at'] as int? ?? updatedAt);
+    await db.transaction((txn) async {
+      await txn.insert(
+        'groups',
+        {
+          'id': id,
+          'name': name,
+          'created_at': createdAt,
+          'updated_at': updatedAt,
+          'icon': keepIcon,
+          'icon_version': keepIconVer,
+          'rules_json': rulesJson ??
+              (existing.isEmpty ? null : existing.first['rules_json']),
+          'synced_at': now,
+          'dirty': 0,
+          'icon_pending': 0,
+          'owner_id': ownerId,
+          'i_am_owner': iAmOwner ? 1 : 0,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.delete(
+        'group_members',
+        where: 'group_id = ?',
+        whereArgs: [id],
+      );
+      for (final pid in memberPlayerIds) {
+        await txn.insert(
+          'group_members',
+          {'group_id': id, 'player_id': pid},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    });
+    notifyChanged();
+  }
+
+  /// 伺服器話刪咗：本機跟刪（唔再 tombstone 上傳）。
+  Future<void> applyRemoteGroupDeleted(String groupId) async {
+    await db.transaction((txn) async {
+      await txn.delete(
+        'group_members',
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+      );
+      await txn.delete('groups', where: 'id = ?', whereArgs: [groupId]);
+      await txn.delete(
+        'group_tombstones',
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+      );
+    });
+    notifyChanged();
+  }
+
   /// 一次過設定某玩家屬於邊幾個分類。
   Future<void> setPlayerGroups(String playerId, Set<String> groupIds) async {
+    final before = await db.query(
+      'group_members',
+      columns: ['group_id'],
+      where: 'player_id = ?',
+      whereArgs: [playerId],
+    );
+    final old = {for (final r in before) r['group_id'] as String};
     await db.transaction((txn) async {
       await txn.delete(
         'group_members',
@@ -605,6 +1145,10 @@ ORDER BY e.session_id, e.seq
             conflictAlgorithm: ConflictAlgorithm.ignore);
       }
     });
+    for (final g in {...old, ...groupIds}) {
+      await _touchGroup(g);
+    }
+    notifyChanged();
   }
 
   Future<List<Player>> groupMembers(String groupId) async {
@@ -658,6 +1202,27 @@ ORDER BY p.name
     _changeGen[session.id] = 1;
     notifyChanged();
     return session;
+  }
+
+  /// G-P1-03：開場後唔准改 Jackpot（或其他 rules_json）。
+  /// 若 attempted 改咗 jackpot* → 寫入被拒，回傳 false。
+  Future<bool> tryReplaceSessionRules(
+      String sessionId, RuleSet attempted) async {
+    final rows = await db.query(
+      'sessions',
+      columns: ['rules_json'],
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+    if (rows.isEmpty) return false;
+    final prior = RuleSet.fromJson(
+      jsonDecode(rows.first['rules_json'] as String) as Map<String, dynamic>,
+    );
+    if (!prior.sameJackpotLock(attempted)) {
+      return false;
+    }
+    // 連非 Jackpot 規則本輪都鎖（開枱後唔改 rules）
+    return false;
   }
 
   /// 匯入一場由第二部機記嘅牌局（例如接手做枱主）：座位、逐鋪、換人、槓／豬
@@ -769,6 +1334,9 @@ ORDER BY p.name
       'bao_player_id': hand.baoPlayerId,
       'note': hand.note,
       'horses': hand.horses,
+      'jackpot_inject': hand.jackpotInject,
+      'jackpot_award': hand.jackpotAward,
+      'jackpot_pool_after': hand.jackpotPoolAfter,
       'created_at': DateTime.now().millisecondsSinceEpoch,
     });
     for (final d in hand.deltas) {
@@ -866,6 +1434,9 @@ ORDER BY p.name
           baoPlayerId: h['bao_player_id'] as String?,
           note: h['note'] as String?,
           horses: (h['horses'] as int?) ?? 0,
+          jackpotInject: (h['jackpot_inject'] as int?) ?? 0,
+          jackpotAward: (h['jackpot_award'] as int?) ?? 0,
+          jackpotPoolAfter: (h['jackpot_pool_after'] as int?) ?? 0,
           deltas: [
             for (final d in deltas)
               PlayerDelta(
@@ -1067,6 +1638,7 @@ WHERE w.session_id = ?
     final nets = {for (final e in standings.entries) e.key: e.value.net};
     final pairTransfers = pairFlowsFromNets(nets);
     final seen = <String>{};
+    final gameType = session.rules.mode.name;
     for (final t in pairTransfers) {
       final key = ([t.fromId, t.toId]..sort()).join('|');
       final first = seen.add(key);
@@ -1077,6 +1649,68 @@ WHERE w.session_id = ?
         groupId: session.groupId,
         standings: standings,
         incrementGames: first,
+      );
+      await _bumpPairGame(
+        winnerId: t.toId,
+        loserId: t.fromId,
+        amount: t.amount,
+        groupId: '',
+        gameType: gameType,
+        incrementGames: first,
+      );
+      final gid = session.groupId;
+      if (gid != null && gid.isNotEmpty) {
+        await _bumpPairGame(
+          winnerId: t.toId,
+          loserId: t.fromId,
+          amount: t.amount,
+          groupId: gid,
+          gameType: gameType,
+          incrementGames: first,
+        );
+      }
+    }
+  }
+
+  Future<void> _bumpPairGame({
+    required String winnerId,
+    required String loserId,
+    required num amount,
+    required String groupId,
+    required String gameType,
+    required bool incrementGames,
+  }) async {
+    final a = winnerId.compareTo(loserId) <= 0 ? winnerId : loserId;
+    final b = winnerId.compareTo(loserId) <= 0 ? loserId : winnerId;
+    final signed = a == winnerId ? amount : -amount;
+    final rows = await db.query(
+      'pair_game_balances',
+      where: 'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+      whereArgs: [a, b, groupId, gameType],
+    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (rows.isEmpty) {
+      await db.insert('pair_game_balances', {
+        'player_a': a,
+        'player_b': b,
+        'group_id': groupId,
+        'game_type': gameType,
+        'net_amount': signed,
+        'games_count': incrementGames ? 1 : 0,
+        'updated_at': now,
+      });
+    } else {
+      final row = rows.first;
+      await db.update(
+        'pair_game_balances',
+        {
+          'net_amount': (row['net_amount'] as int) + signed.toInt(),
+          'games_count': (row['games_count'] as int) + (incrementGames ? 1 : 0),
+          'updated_at': now,
+        },
+        where:
+            'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+        whereArgs: [a, b, groupId, gameType],
       );
     }
   }
@@ -1236,6 +1870,15 @@ WHERE w.session_id = ?
         }
         final pairTransfers = pairFlowsFromNets(nets);
         final seen = <String>{};
+        String gameType = 'hongKong';
+        try {
+          final raw = session['rules_json'] as String?;
+          if (raw != null && raw.isNotEmpty) {
+            gameType = RuleSet.fromJson(
+              jsonDecode(raw) as Map<String, dynamic>,
+            ).mode.name;
+          }
+        } catch (_) {}
         for (final t in pairTransfers) {
           final key = ([t.fromId, t.toId]..sort()).join('|');
           final first = seen.add(key);
@@ -1248,6 +1891,16 @@ WHERE w.session_id = ?
             incrementGames: first,
             reverseGames: true,
           );
+          await _bumpPairGameTxn(
+            txn,
+            winnerId: t.fromId,
+            loserId: t.toId,
+            amount: t.amount,
+            groupId: '',
+            gameType: gameType,
+            incrementGames: first,
+            reverseGames: true,
+          );
           if (groupId != null && groupId.isNotEmpty) {
             await _bumpPairTxn(
               txn,
@@ -1255,6 +1908,16 @@ WHERE w.session_id = ?
               loserId: t.toId,
               amount: t.amount,
               groupId: groupId,
+              incrementGames: first,
+              reverseGames: true,
+            );
+            await _bumpPairGameTxn(
+              txn,
+              winnerId: t.fromId,
+              loserId: t.toId,
+              amount: t.amount,
+              groupId: groupId,
+              gameType: gameType,
               incrementGames: first,
               reverseGames: true,
             );
@@ -1342,6 +2005,151 @@ WHERE w.session_id = ?
       },
       where: 'player_a = ? AND player_b = ? AND group_id = ?',
       whereArgs: [a, b, groupId],
+    );
+  }
+
+  Future<void> _bumpPairGameTxn(
+    Transaction txn, {
+    required String winnerId,
+    required String loserId,
+    required num amount,
+    required String groupId,
+    required String gameType,
+    required bool incrementGames,
+    bool reverseGames = false,
+  }) async {
+    final a = winnerId.compareTo(loserId) <= 0 ? winnerId : loserId;
+    final b = winnerId.compareTo(loserId) <= 0 ? loserId : winnerId;
+    final signed = a == winnerId ? amount : -amount;
+    final existing = await txn.query(
+      'pair_game_balances',
+      where: 'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+      whereArgs: [a, b, groupId, gameType],
+    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final gamesDelta = incrementGames ? (reverseGames ? -1 : 1) : 0;
+    if (existing.isEmpty) {
+      if (reverseGames) return;
+      await txn.insert('pair_game_balances', {
+        'player_a': a,
+        'player_b': b,
+        'group_id': groupId,
+        'game_type': gameType,
+        'net_amount': signed,
+        'games_count': gamesDelta < 0 ? 0 : gamesDelta,
+        'updated_at': now,
+      });
+      return;
+    }
+    final nextNet = (existing.first['net_amount'] as num) + signed;
+    final nextGames = (existing.first['games_count'] as int) + gamesDelta;
+    if (reverseGames && nextGames <= 0) {
+      await txn.delete(
+        'pair_game_balances',
+        where:
+            'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+        whereArgs: [a, b, groupId, gameType],
+      );
+      return;
+    }
+    await txn.update(
+      'pair_game_balances',
+      {
+        'net_amount': nextNet,
+        'games_count': nextGames < 0 ? 0 : nextGames,
+        'updated_at': now,
+      },
+      where: 'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+      whereArgs: [a, b, groupId, gameType],
+    );
+  }
+
+  /// §33 audit：before/after JSON。
+  Future<void> appendSessionAudit({
+    required String sessionId,
+    required String action,
+    String? actorId,
+    Object? before,
+    Object? after,
+  }) async {
+    await db.insert('session_audit', {
+      'session_id': sessionId,
+      'action': action,
+      'actor_id': actorId,
+      'before_json': before == null ? null : jsonEncode(before),
+      'after_json': after == null ? null : jsonEncode(after),
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<List<Map<String, Object?>>> sessionAudit(String sessionId) => db.query(
+        'session_audit',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+        orderBy: 'id ASC',
+      );
+
+  /// Poker action outbox：同 client_id 唔重複入。
+  Future<bool> enqueuePokerAction({
+    required String sessionId,
+    required String clientId,
+    required int seq,
+    required String playerId,
+    required Map<String, dynamic> action,
+  }) async {
+    try {
+      await db.insert('poker_action_outbox', {
+        'session_id': sessionId,
+        'client_id': clientId,
+        'seq': seq,
+        'player_id': playerId,
+        'action_json': jsonEncode(action),
+        'created_at': DateTime.now().millisecondsSinceEpoch,
+      });
+      return true;
+    } catch (_) {
+      // UNIQUE(session_id, client_id) → 去重
+      return false;
+    }
+  }
+
+  Future<List<Map<String, Object?>>> pendingPokerActions([String? sessionId]) {
+    if (sessionId == null) {
+      return db.query('poker_action_outbox', orderBy: 'seq ASC, id ASC');
+    }
+    return db.query(
+      'poker_action_outbox',
+      where: 'session_id = ?',
+      whereArgs: [sessionId],
+      orderBy: 'seq ASC, id ASC',
+    );
+  }
+
+  Future<void> clearPokerAction(String sessionId, String clientId) => db.delete(
+        'poker_action_outbox',
+        where: 'session_id = ? AND client_id = ?',
+        whereArgs: [sessionId, clientId],
+      );
+
+  /// PairGameBalance 查詢（AC-PK-21）。
+  Future<List<Map<String, Object?>>> pairGameBalances({
+    String? groupId,
+    String? gameType,
+  }) async {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (groupId != null) {
+      where.add('group_id = ?');
+      args.add(groupId);
+    }
+    if (gameType != null) {
+      where.add('game_type = ?');
+      args.add(gameType);
+    }
+    return db.query(
+      'pair_game_balances',
+      where: where.isEmpty ? null : where.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
     );
   }
 }

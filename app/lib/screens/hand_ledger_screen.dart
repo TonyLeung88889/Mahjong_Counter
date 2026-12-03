@@ -90,7 +90,11 @@ class HandLedgerScreen extends StatelessWidget {
                         HandEvent(:final hand, :final runningTotals) =>
                           _AmountRow(
                             badge: '${hand.index}',
-                            title: handHeadline(hand, name),
+                            title: [
+                              handHeadline(hand, name),
+                              if (jackpotLedgerLine(hand) != null)
+                                jackpotLedgerLine(hand)!,
+                            ].join(' · '),
                             tag: handScoreLabel(hand, game.rules),
                             participants: participants,
                             amountOf: hand.amountOf,
@@ -177,6 +181,11 @@ class HandLedgerScreen extends StatelessWidget {
                 handHeadline(hand, name),
                 style: Theme.of(ctx).textTheme.titleMedium,
               ),
+              if (jackpotLedgerLine(hand) != null)
+                Text(
+                  jackpotLedgerLine(hand)!,
+                  style: Theme.of(ctx).textTheme.bodyMedium,
+                ),
               if (handScoreLabel(hand, rules) != null)
                 Text(
                   [

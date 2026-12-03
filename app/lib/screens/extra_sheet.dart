@@ -34,6 +34,9 @@ class _ExtraSheetState extends State<_ExtraSheet> {
       ExtraKind.kongExposed => '三家各俾 \$${p.kongExposedEach}',
       ExtraKind.kongConcealed => '三家各俾 \$${p.kongConcealedEach}',
       ExtraKind.chasePig => '被追嗰個俾三家各 \$${p.pigEach}',
+      ExtraKind.settleAdjust => '',
+      ExtraKind.pokerBuyIn => '',
+      ExtraKind.jackpotRefund => '',
     };
   }
 
@@ -69,7 +72,10 @@ class _ExtraSheetState extends State<_ExtraSheet> {
               spacing: 8,
               runSpacing: 6,
               children: [
-                for (final k in ExtraKind.values)
+                for (final k in ExtraKind.values.where((k) =>
+                    k != ExtraKind.settleAdjust &&
+                    k != ExtraKind.pokerBuyIn &&
+                    k != ExtraKind.jackpotRefund))
                   ChoiceChip(
                     label: Text(extraKindLabel(k)),
                     selected: _kind == k,

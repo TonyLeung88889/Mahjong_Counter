@@ -8,14 +8,19 @@
   <meta name="description" content="麻雀發燒友：麻雀計分、帳本同朋友找數">
   <meta name="theme-color" content="#9B1D2E">
 
-  <!-- iPhone「加入主畫面」：全螢幕開、用呢個名同圖示 -->
+  <!-- Android／Chrome PWA + iPhone「加入主畫面」：全螢幕、主畫面圖示 -->
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="application-name" content="麻雀發燒友">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="麻雀發燒友">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="icons/Icon-192.png">
+  <link rel="apple-touch-icon-precomposed" href="icons/apple-touch-icon.png">
 
-  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="48x48" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="icons/Icon-512.png">
   <title>麻雀發燒友</title>
   <link rel="manifest" href="manifest.json">
   <style>
@@ -28,6 +33,7 @@
 </head>
 <body>
   <div id="splash"><img src="icons/Icon-192.png" alt="">麻雀發燒友</div>
+  <script src="splash_boot.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

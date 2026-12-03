@@ -9,8 +9,14 @@ import '../state/game_controller.dart';
 /// 主頁「進行中牌局」清單幾耐刷新一次。
 const liveListPollInterval = Duration(seconds: 15);
 
-/// 參與者睇緊一場牌局時幾耐拉一次。
-const liveGamePollInterval = Duration(seconds: 10);
+/// 參與者睇緊一場牌局時幾耐拉一次（麻雀／預設）。
+const liveGamePollInterval = Duration(seconds: 3);
+
+/// 德州：一手進行中更密（其他手機先睇到 Fold／Call／Raise／pot）。
+const livePokerInHandPollInterval = Duration(milliseconds: 400);
+
+/// 德州：兩手之間。
+const livePokerIdlePollInterval = Duration(milliseconds: 1200);
 
 /// 第二個人記緊、我有份嘅一場牌局（清單用）。
 class LiveGameSummary {
@@ -154,10 +160,35 @@ class LiveGameFeed extends ChangeNotifier {
   Timer? _timer;
   int? _version;
   bool _disposed = false;
+  int _tick = 0;
+
+  /// 跨 GameController 重建保留，避免重放歷史 action。
+  int _pokerCursor = 0;
 
   void start() {
-    refresh();
-    _timer ??= Timer.periodic(interval, (_) => refresh());
+    refresh(forceSession: true);
+    _armTimer();
+  }
+
+  Duration get _effectiveInterval {
+    final g = game;
+    if (g != null && g.rules.isPoker) {
+      final hand = g.pokerState?.handInProgress == true;
+      return hand ? livePokerInHandPollInterval : livePokerIdlePollInterval;
+    }
+    return interval;
+  }
+
+  void _armTimer() {
+    _timer?.cancel();
+    if (finished || gone || _disposed) {
+      _timer = null;
+      return;
+    }
+    _timer = Timer(_effectiveInterval, () async {
+      await refresh();
+      if (!_disposed && !finished && !gone) _armTimer();
+    });
   }
 
   void _stop() {
@@ -165,23 +196,46 @@ class LiveGameFeed extends ChangeNotifier {
     _timer = null;
   }
 
-  Future<void> refresh() async {
+  bool _refreshing = false;
+
+  Future<void> refresh({bool forceSession = false}) async {
+    if (_refreshing) return;
+    _refreshing = true;
+    _tick += 1;
     try {
-      final j = await api.session(sessionId);
-      stale = false;
-      apply(j);
-    } on ApiException catch (e) {
-      if (e.isOffline) {
-        stale = true;
-      } else {
-        gone = true;
-        _stop();
+      final g = game;
+      final poker = g != null && g.rules.isPoker && !finished;
+      if (poker) {
+        try {
+          g.seedPokerActionCursor(_pokerCursor);
+          await g.pullRemotePokerActions();
+          _pokerCursor = g.pokerActionCursor;
+        } catch (_) {}
       }
-    } catch (_) {
-      stale = true; // 回應格式唔啱：當拉唔到，下次再試
+      // 德州一手中：多數 tick 只拉 actions；每 3 次（或 force）先拉成份 session
+      final needSession =
+          forceSession || !poker || g == null || loading || (_tick % 3 == 0);
+      if (needSession) {
+        try {
+          final j = await api.session(sessionId);
+          stale = false;
+          apply(j);
+        } on ApiException catch (e) {
+          if (e.isOffline) {
+            stale = true;
+          } else {
+            gone = true;
+            _stop();
+          }
+        } catch (_) {
+          stale = true;
+        }
+      }
+      loading = false;
+      _notify();
+    } finally {
+      _refreshing = false;
     }
-    loading = false;
-    _notify();
   }
 
   /// 套用伺服器回應（有改先換 [game]）。
@@ -196,11 +250,47 @@ class LiveGameFeed extends ChangeNotifier {
     final raw = j['game'];
     if (raw is Map && (version == null || version != _version)) {
       try {
+        final cast = Map<String, dynamic>.from(raw.cast<String, dynamic>());
+        // G-P1-03：開場後 Jackpot 鎖死——遠端 rules 若偷改就還原本機開枱值
+        if (game != null && cast['rules'] is Map) {
+          final prior = game!.session.rules;
+          final incoming = RuleSet.fromJson(
+            Map<String, dynamic>.from(cast['rules'] as Map),
+          );
+          cast['rules'] =
+              RuleSet.lockJackpotAfterStart(prior, incoming).toJson();
+        }
+        String? mePid;
+        final me = api.me?.id;
+        if (me != null) {
+          for (final raw in (j['players'] as List? ?? const [])) {
+            if (raw is! Map) continue;
+            if (raw['userId']?.toString() == me) {
+              mePid = raw['key']?.toString() ?? raw['id']?.toString();
+              break;
+            }
+          }
+        }
+        final prevCursor = game?.pokerActionCursor ?? _pokerCursor;
         game = GameController.readOnly(
-          decodeSession(raw.cast<String, dynamic>()),
+          decodeSession(cast),
           hostName: summary.ownerName,
+          api: api,
+          mePlayerId: mePid,
         );
-        rawGame = raw.cast<String, dynamic>();
+        game!.seedPokerActionCursor(prevCursor);
+        _pokerCursor = game!.pokerActionCursor;
+        final poker = pokerSnapshotFromEncoded(cast);
+        if (poker != null) {
+          game!.applyPokerSnapshot(poker);
+          // snapshot 已係權威狀態：升 cursor 到而家，之後只收新 action
+          if (_pokerCursor == 0) {
+            // 第一次：下一輪 pull 會 bootstrap 吃掉歷史
+          } else {
+            game!.seedPokerActionCursor(_pokerCursor);
+          }
+        }
+        rawGame = cast;
         rawPlayers = [
           for (final p in (j['players'] as List? ?? const []))
             if (p is Map) p.cast<String, dynamic>(),

@@ -15,11 +15,14 @@ import '../widgets/live_games_section.dart';
 import '../widgets/ui.dart';
 import 'ledger_screen.dart';
 import 'profile_screen.dart';
+import 'join_room_sheet.dart';
+import 'poker_table_screen.dart';
 import 'setup_screen.dart';
 import 'table_screen.dart';
 import '../widgets/confirm_delete.dart';
 import '../widgets/premium_lock.dart';
 import '../billing/entitlement_service.dart';
+import '../tutorial/tutorial.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.repo, required this.api});
@@ -40,6 +43,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _reload();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      maybeShowTutorialOnFirstRun(context, repo: widget.repo);
+    });
   }
 
   Future<void> _reload() async {
@@ -71,21 +78,25 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _open(String id) async {
     final session = await widget.repo.loadSession(id);
     if (!mounted || session == null) return;
+    final poker = session.rules.isPoker;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => GameScope(
           controller: GameController(session, widget.repo, api: widget.api),
-          child: TableScreen(
-            onExit: () => Navigator.of(context).pop(),
-            onDeleted: () => Navigator.of(context).pop(),
-          ),
+          child: poker
+              ? PokerTableScreen(
+                  onExit: () => Navigator.of(context).pop(),
+                )
+              : TableScreen(
+                  onExit: () => Navigator.of(context).pop(),
+                  onDeleted: () => Navigator.of(context).pop(),
+                ),
         ),
       ),
     );
     await _reload();
   }
 
-  /// 長按／左掃刪除：確認後本機即刻刪，伺服器經同步 outbox 刪。
   Future<void> _delete(SessionSummary s) async {
     if (!await confirmDeleteGame(context)) return;
     setState(() => _sessions = [
@@ -138,6 +149,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SyncStatusChip(),
                           UnlockPremiumButton(api: widget.api),
                         ],
+                      ),
+                    ),
+                    Tooltip(
+                      message: '教學',
+                      child: TextButton(
+                        key: const Key('home-tutorial'),
+                        onPressed: () =>
+                            openTutorial(context, repo: widget.repo),
+                        child: const Text('教學'),
                       ),
                     ),
                     IconButton.filled(
@@ -318,23 +338,50 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.lacquer,
-        foregroundColor: Colors.white,
-        onPressed: () async {
-          await Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => SetupScreen(
-                repo: widget.repo,
-                api: widget.api,
-                onStarted: () => Navigator.of(context).pop(),
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (widget.api.hasServer)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: FloatingActionButton.extended(
+                key: const Key('join-room'),
+                heroTag: 'join-room',
+                backgroundColor: AppColors.felt,
+                foregroundColor: AppColors.goldSoft,
+                onPressed: () async {
+                  await showJoinRoomSheet(
+                    context,
+                    api: widget.api,
+                    repo: widget.repo,
+                  );
+                  await _reload();
+                },
+                icon: const Icon(Icons.meeting_room_outlined),
+                label: const Text('房間碼入房'),
               ),
             ),
-          );
-          await _reload();
-        },
-        icon: const Icon(Icons.add),
-        label: const Text('開枱'),
+          FloatingActionButton.extended(
+            heroTag: 'open-table',
+            backgroundColor: AppColors.lacquer,
+            foregroundColor: Colors.white,
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => SetupScreen(
+                    repo: widget.repo,
+                    api: widget.api,
+                    onStarted: () => Navigator.of(context).pop(),
+                  ),
+                ),
+              );
+              await _reload();
+            },
+            icon: const Icon(Icons.add),
+            label: const Text('開枱'),
+          ),
+        ],
       ),
     );
   }

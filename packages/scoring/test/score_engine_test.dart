@@ -91,7 +91,8 @@ void main() {
   group('自摸', () {
     const engine = ScoreEngine(RuleSet.hongKongFull);
 
-    test('自摸三家各付 1.5 倍（預設），食糊+1 自摸+1', () {
+    test('自摸共收 1.5×出銃（預設），三家攤；食糊+1 自摸+1', () {
+      // 預設 10番\$128：3番出銃\$8 → 共收 round(8×1.5)=12 → 每家\$4
       final r = engine.score(
         index: 1,
         players: four,
@@ -102,17 +103,17 @@ void main() {
         ),
       );
       expectZeroSum(r);
-      expect(r.amountOf('w'), 36);
-      expect(r.amountOf('e'), -12);
-      expect(r.amountOf('s'), -12);
-      expect(r.amountOf('n'), -12);
+      expect(r.amountOf('w'), 12);
+      expect(r.amountOf('e'), -4);
+      expect(r.amountOf('s'), -4);
+      expect(r.amountOf('n'), -4);
       final w = r.deltas.firstWhere((d) => d.playerId == 'w');
       expect(w.hu, 1);
       expect(w.zimo, 1);
       expect(w.chong, 0);
     });
 
-    test('包自摸由包家付三份', () {
+    test('包自摸由包家付共收全數', () {
       final r = engine.score(
         index: 1,
         players: four,
@@ -124,43 +125,91 @@ void main() {
         ),
       );
       expectZeroSum(r);
-      expect(r.amountOf('w'), 36);
-      expect(r.amountOf('e'), -36);
+      expect(r.amountOf('w'), 12);
+      expect(r.amountOf('e'), -12);
       expect(r.amountOf('s'), 0);
       expect(r.amountOf('n'), 0);
     });
   });
 
   group('自摸倍數（1.0.5）', () {
-    const draft = HandDraft(type: HandType.selfDraw, winnerIds: ['w'], faan: 3);
-
-    test('3番 \$32：每家俾 \$48，贏家收 \$144', () {
-      const rules = RuleSet(capFaan: 10, capMoney: 512);
-      expect(rules.payoutForFaan(3), 32);
-      final r =
-          const ScoreEngine(rules).score(index: 1, players: four, draft: draft);
+    test('出銃 256 → 每家 128、共收 384（256×1.5÷3）', () {
+      const rules = RuleSet(capFaan: 10, capMoney: 256);
+      expect(rules.payoutForFaan(10), 256);
+      expect(rules.selfDrawShare(10), 128);
+      expect(rules.selfDrawTotal(10), 384);
+      final row = rules.payoutTable().firstWhere((r) => r.discard == 256);
+      expect(row.selfDrawEach, 128);
+      expect(row.selfDrawTotal, 384);
+      final r = const ScoreEngine(rules).score(
+        index: 1,
+        players: four,
+        draft: const HandDraft(
+          type: HandType.selfDraw,
+          winnerIds: ['w'],
+          faan: 10,
+        ),
+      );
       expectZeroSum(r);
-      expect(r.amountOf('w'), 144);
+      expect(r.amountOf('w'), 384);
       for (final id in ['e', 's', 'n']) {
-        expect(r.amountOf(id), -48);
+        expect(r.amountOf(id), -128);
       }
     });
 
-    test('1 倍／2 倍／自訂', () {
-      for (final (m, each) in [(1.0, 32), (2.0, 64), (1.25, 40)]) {
+    const draft = HandDraft(type: HandType.selfDraw, winnerIds: ['w'], faan: 3);
+
+    test('3番 \$32：共收 \$48，三家各 \$16', () {
+      const rules = RuleSet(capFaan: 10, capMoney: 512);
+      expect(rules.payoutForFaan(3), 32);
+      expect(rules.selfDrawTotal(3), 48);
+      expect(rules.selfDrawShare(3), 16);
+      final r =
+          const ScoreEngine(rules).score(index: 1, players: four, draft: draft);
+      expectZeroSum(r);
+      expect(r.amountOf('w'), 48);
+      for (final id in ['e', 's', 'n']) {
+        expect(r.amountOf(id), -16);
+      }
+    });
+
+    test('1 倍／2 倍／自訂（共收＝出銃×倍數）', () {
+      for (final (m, total, each) in [
+        (1.0, 32, 11), // round(32/3)=11；引擎摊：11+11+10
+        (2.0, 64, 21),
+        (1.25, 40, 13),
+      ]) {
         final rules =
             RuleSet(capFaan: 10, capMoney: 512, selfDrawMultiplier: m);
+        expect(rules.selfDrawTotal(3), total);
         expect(rules.selfDrawShare(3), each);
         expect(rules.payoutTable()[3].selfDrawEach, each);
+        expect(rules.payoutTable()[3].selfDrawTotal, total);
       }
     });
 
     test('唔係整數就四捨五入到整蚊（.5 進位）', () {
       const rules = RuleSet(capMoney: 128); // 雞糊 \$1
       expect(rules.payoutForFaan(0), 1);
-      expect(rules.selfDrawShare(0), 2); // 1.5 → 2
+      expect(rules.selfDrawTotal(0), 2); // 1.5 → 2
+      expect(rules.selfDrawShare(0), 1); // round(2/3)=1
       const r2 = RuleSet(capMoney: 128, selfDrawMultiplier: 1.2);
-      expect(r2.selfDrawShare(0), 1); // 1.2 → 1
+      expect(r2.selfDrawTotal(0), 1); // 1.2 → 1
+      expect(r2.selfDrawShare(0), 0); // round(1/3)=0；引擎 1+0+0
+    });
+
+    test('舊版 zimoRuleVersion=2：每家×倍數（歷史）', () {
+      const legacy = RuleSet(
+        capFaan: 10,
+        capMoney: 512,
+        zimoRuleVersion: 2,
+      );
+      expect(legacy.selfDrawShare(3), 48);
+      expect(legacy.selfDrawTotal(3), 144);
+      final r = const ScoreEngine(legacy)
+          .score(index: 1, players: four, draft: draft);
+      expectZeroSum(r);
+      expect(r.amountOf('w'), 144);
     });
 
     test('舊牌局（冇寫倍數）照舊 1 倍；有寫就照寫', () {
@@ -269,11 +318,12 @@ void main() {
           discarderId: 'e',
         ),
       );
+      // v3：共收 128 → 每家 round(128/3)=43；炸糊唔包 = 每家收一份
       expectZeroSum(r);
-      expect(r.amountOf('e'), -384);
-      expect(r.amountOf('s'), 128);
-      expect(r.amountOf('w'), 128);
-      expect(r.amountOf('n'), 128);
+      expect(r.amountOf('e'), -129);
+      expect(r.amountOf('s'), 43);
+      expect(r.amountOf('w'), 43);
+      expect(r.amountOf('n'), 43);
     });
   });
 }

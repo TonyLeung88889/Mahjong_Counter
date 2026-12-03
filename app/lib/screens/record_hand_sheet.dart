@@ -90,20 +90,12 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
               _rules.isPaoma ? '記一鋪 · 跑馬仔' : '記一鋪',
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            const SizedBox(height: 12),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('炸糊'),
-              subtitle: Text(
-                '${falseHuNote(_rules)}：每家 \$${_rules.falseHuEach}，共 \$${_rules.falseHuTotal}',
-              ),
-              value: _falseHu,
-              onChanged: (v) => setState(() {
-                _falseHu = v;
-                _selfDraw = false;
-                _winners.clear();
-              }),
+            const SizedBox(height: 4),
+            Text(
+              '常見局：食糊 → 出銃／自摸 → 番數 → 入數（約 3 擊）',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
+            const SizedBox(height: 12),
             if (_falseHu) ...[
               Text('邊個炸糊', style: Theme.of(context).textTheme.titleSmall),
               Wrap(
@@ -119,12 +111,18 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 ],
               ),
             ] else ...[
-              Text('1. 邊個食糊', style: Theme.of(context).textTheme.titleSmall),
+              Text(
+                key: const Key('record-winners-label'),
+                _selfDraw ? '1. 邊個食糊（自摸只可一位）' : '1. 邊個食糊（可多選＝一炮多響）',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
               Wrap(
+                key: const Key('record-winners'),
                 spacing: 8,
                 children: [
                   for (final p in players)
                     FilterChip(
+                      key: Key('record-winner-${p.id}'),
                       label: Text(p.name),
                       selected: _winners.contains(p.id),
                       onSelected: (v) {
@@ -144,6 +142,15 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                     ),
                 ],
               ),
+              if (!_selfDraw && _winners.length > 1)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    key: const Key('record-multi-winner-hint'),
+                    '一炮多響：出銃者分別俾 ${_winners.length} 位食糊；合計仍零和',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               const SizedBox(height: 12),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -179,8 +186,10 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
               ],
               if (_selfDraw)
                 SwitchListTile(
+                  key: const Key('record-bao'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('包自摸'),
+                  subtitle: const Text('僅自摸可開；一炮多響唔適用'),
                   value: _bao,
                   onChanged: (v) => setState(() {
                     _bao = v;
@@ -244,6 +253,40 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 ),
               ],
             ],
+            if (!_falseHu) ...[
+              const SizedBox(height: 8),
+              ExpansionTile(
+                key: const Key('record-advanced'),
+                initiallyExpanded: false,
+                maintainState: true,
+                title: const Text('進階／特殊'),
+                subtitle: const Text('炸糊（少用）'),
+                children: [
+                  SwitchListTile(
+                    key: const Key('record-false-hu'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('炸糊'),
+                    subtitle: Text(
+                      '${falseHuNote(_rules)}（跟自摸每家）：每家 \$${_rules.falseHuEach}，共 \$${_rules.falseHuTotal}',
+                    ),
+                    value: _falseHu,
+                    onChanged: (v) => setState(() {
+                      _falseHu = v;
+                      _selfDraw = false;
+                      _winners.clear();
+                    }),
+                  ),
+                ],
+              ),
+            ] else
+              TextButton(
+                key: const Key('record-false-hu-cancel'),
+                onPressed: () => setState(() {
+                  _falseHu = false;
+                  _discarder = null;
+                }),
+                child: const Text('取消炸糊，改記普通鋪'),
+              ),
             if (widget.game.error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -253,7 +296,11 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 ),
               ),
             const SizedBox(height: 16),
-            FilledButton(onPressed: _submit, child: const Text('入數')),
+            FilledButton(
+              key: const Key('record-submit'),
+              onPressed: _submit,
+              child: const Text('入數'),
+            ),
           ],
         ),
       ),

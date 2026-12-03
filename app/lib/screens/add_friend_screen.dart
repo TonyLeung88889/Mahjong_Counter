@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../data/game_repository.dart';
 import '../net/api_client.dart';
+import '../roster/candidate_loader.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/busy_button.dart';
@@ -180,6 +181,10 @@ class AddFriendScreenState extends State<AddFriendScreen> {
     setState(() => _busy.add(u.id));
     try {
       final r = await action();
+      final repo = widget.repo;
+      if (repo != null) {
+        await CandidateLoader(repo, api).clearFriendsCache();
+      }
       if (mounted) setState(() => _relations[u.id] = r);
     } on ApiException catch (e) {
       if (mounted) {

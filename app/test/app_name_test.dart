@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mahjong_counter/data/app_database.dart';
 import 'package:mahjong_counter/data/game_repository.dart';
 import 'package:mahjong_counter/main.dart';
+import 'package:mahjong_counter/tutorial/tutorial.dart';
 import 'package:mahjong_counter/net/api_client.dart';
 import 'package:mahjong_counter/net/credential_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +17,7 @@ void main() {
   });
 
   testWidgets('App 叫麻雀發燒友', (tester) async {
+    suppressAutoTutorial = true;
     SharedPreferences.setMockInitialValues({});
     late GameRepository repo;
     final api = ApiClient(store: MemoryCredentialStore());

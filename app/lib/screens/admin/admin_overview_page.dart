@@ -31,6 +31,7 @@ class AdminOverviewPage extends StatelessWidget {
                           ('用戶', o['users']),
                           ('已驗證', o['verified']),
                           ('Premium', o['premium']),
+                          ('圈子', o['groups']),
                           ('進行中牌局', o['liveGames']),
                           ('今日牌局', o['gamesToday']),
                           ('停用', o['disabled']),

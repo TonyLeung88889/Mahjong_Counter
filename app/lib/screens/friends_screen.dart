@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../data/game_repository.dart';
 import '../net/api_client.dart';
+import '../roster/candidate_loader.dart';
+import '../roster/candidates.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/avatar.dart';
@@ -11,9 +13,19 @@ import 'friend_groups_panel.dart';
 import 'friend_profile_screen.dart';
 
 class FriendsScreen extends StatefulWidget {
-  const FriendsScreen({super.key, required this.api, required this.repo});
+  const FriendsScreen({
+    super.key,
+    required this.api,
+    required this.repo,
+    this.initialShowIncoming = false,
+    this.highlightUserId,
+  });
   final ApiClient api;
   final GameRepository repo;
+
+  /// G-P1-04 推播：friend.invite → 直接顯示 incoming。
+  final bool initialShowIncoming;
+  final String? highlightUserId;
 
   @override
   State<FriendsScreen> createState() => _FriendsScreenState();
@@ -23,19 +35,40 @@ class _FriendsScreenState extends State<FriendsScreen> {
   FriendLists? _lists;
   String? _error;
   bool _loading = true;
+  final _friendQuery = TextEditingController();
+  List<FriendSuggestion> _suggestions = const [];
 
   @override
   void initState() {
     super.initState();
+    _friendQuery.addListener(() => setState(() {}));
     _reload();
+    if (widget.initialShowIncoming) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openAdd();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _friendQuery.dispose();
+    super.dispose();
   }
 
   Future<void> _reload() async {
     try {
       final lists = await widget.api.friends();
+      var suggestions = const <FriendSuggestion>[];
+      try {
+        suggestions = await widget.api.suggestions(limit: 8);
+      } on ApiException {
+        // Premium／離線：唔顯示推介
+      }
       if (!mounted) return;
       setState(() {
         _lists = lists;
+        _suggestions = suggestions;
         _loading = false;
         _error = null;
       });
@@ -48,6 +81,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
     }
   }
 
+  bool _friendMatches(RemoteUser u, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return u.displayName.toLowerCase().contains(q) ||
+        u.username.toLowerCase().contains(q);
+  }
+
   Future<void> _openAdd() async {
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -55,6 +95,86 @@ class _FriendsScreenState extends State<FriendsScreen> {
       ),
     );
     if (mounted) await _reload();
+  }
+
+  /// 好友列表直接編輯「屬於邊幾個我擁有嘅圈子」。
+  Future<void> _editFriendGroups(RemoteUser u) async {
+    final loader = CandidateLoader(widget.repo, widget.api);
+    final roster = await loader.loadAll(checkBusy: false);
+    if (!mounted) return;
+    final owned = [
+      for (final g in roster.groups)
+        if (g.iAmOwner) g
+    ];
+    if (owned.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未有你擁有嘅圈子；請先喺上面「新增分類」')),
+      );
+      return;
+    }
+    // 配對候選人（已連結本機玩家／純好友）
+    final match =
+        roster.candidates.where((c) => c.accountId == u.id).firstOrNull;
+    final c = match ??
+        Candidate(
+          name: u.displayName,
+          accountId: u.id,
+          friend: true,
+          handle: '@${u.username}',
+        );
+    final chosen = {...roster.groupsOf(c)};
+    final save = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('${u.displayName} 嘅分類',
+                    style: Theme.of(ctx).textTheme.titleLarge),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final g in owned)
+                      FilterChip(
+                        label: Text(g.name),
+                        selected: chosen.contains(g.id),
+                        onSelected: (v) => setSheet(() {
+                          v ? chosen.add(g.id) : chosen.remove(g.id);
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('儲存'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (save != true) return;
+    await loader.setGroups(c, chosen);
+    try {
+      await SyncService(widget.repo, widget.api).syncGroups();
+    } on Object {
+      // ignore
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已更新分類')),
+      );
+      await _reload();
+    }
   }
 
   @override
@@ -75,9 +195,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
+              key: widget.initialShowIncoming
+                  ? const Key('friends-incoming-deeplink')
+                  : null,
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
-                FriendGroupsPanel(repo: widget.repo, api: widget.api),
+                if (!widget.initialShowIncoming)
+                  FriendGroupsPanel(repo: widget.repo, api: widget.api),
                 const SizedBox(height: 16),
                 if (_error != null)
                   Padding(
@@ -89,6 +213,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                   ),
                 if (lists != null && lists.incoming.isNotEmpty)
                   PaperCard(
+                    key: const Key('friend-incoming'),
                     onTap: _openAdd,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -114,6 +239,75 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     ),
                   ),
                 const SizedBox(height: 12),
+                TextField(
+                  controller: _friendQuery,
+                  decoration: const InputDecoration(
+                    hintText: '搜尋好友名、@帳號或分類',
+                    prefixIcon: Icon(Icons.search),
+                    isDense: true,
+                  ),
+                ),
+                if (_suggestions.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '你可能認識',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _openAdd,
+                        child: const Text('全部'),
+                      ),
+                    ],
+                  ),
+                  SizedBox(
+                    height: 108,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _suggestions.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 10),
+                      itemBuilder: (ctx, i) {
+                        final s = _suggestions[i];
+                        return SizedBox(
+                          width: 96,
+                          child: InkWell(
+                            onTap: _openAdd,
+                            child: Column(
+                              children: [
+                                _RemoteAvatar(
+                                  user: s.user,
+                                  sync: SyncService(widget.repo, widget.api),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  s.user.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  s.reason,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      fontSize: 10, color: Color(0xFF6B5B4B)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
                 const Text(
                   '已是好友',
                   style: TextStyle(fontWeight: FontWeight.w800),
@@ -129,25 +323,36 @@ class _FriendsScreenState extends State<FriendsScreen> {
                   )
                 else
                   for (final u in lists.friends)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: _RemoteAvatar(
-                        user: u,
-                        sync: SyncService(widget.repo, widget.api),
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => FriendProfileScreen(
-                            repo: widget.repo,
-                            api: widget.api,
-                            remote: u,
+                    if (_friendMatches(u, _friendQuery.text))
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: _RemoteAvatar(
+                          user: u,
+                          sync: SyncService(widget.repo, widget.api),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: '加入圈子／分類',
+                              icon: const Icon(Icons.label_outline),
+                              onPressed: () => _editFriendGroups(u),
+                            ),
+                            const Icon(Icons.chevron_right),
+                          ],
+                        ),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => FriendProfileScreen(
+                              repo: widget.repo,
+                              api: widget.api,
+                              remote: u,
+                            ),
                           ),
                         ),
+                        title: Text(u.displayName),
+                        subtitle: Text('@${u.username}'),
                       ),
-                      title: Text(u.displayName),
-                      subtitle: Text('@${u.username}'),
-                    ),
               ],
             ),
     );

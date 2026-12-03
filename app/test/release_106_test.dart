@@ -65,18 +65,18 @@ void main() {
       tester.widget<SwitchListTile>(find.byKey(Key(key))).value;
 
   group('開枱設定', () {
-    testWidgets('跑馬仔：預設全中馬、唔包；撳完預覽跟住變', (tester) async {
+    testWidgets('跑馬仔：開枱唔再揀詐糊／點讀；固定俾大 + 每馬加一個大', (tester) async {
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}));
       await tester.tap(find.text('跑馬仔'));
       await tester.pump();
-      expect(switchOn(tester, 'paoma-falsehu-horses'), isTrue);
-      expect(switchOn(tester, 'paoma-falsehu-bao'), isFalse);
-      // \$10/\$20、4 隻馬每隻 \$10：自摸每家 10 + 40
-      expect(find.textContaining('炸糊：每家 \$50'), findsOneWidget);
-      await tapSwitch(tester, 'paoma-falsehu-bao');
-      expect(find.textContaining('炸糊：每家 \$150'), findsOneWidget);
-      await tapSwitch(tester, 'paoma-falsehu-horses');
-      expect(find.textContaining('炸糊：每家 \$30'), findsOneWidget);
+      expect(find.byKey(const Key('paoma-falsehu-horses')), findsNothing);
+      expect(find.byKey(const Key('paoma-falsehu-bao')), findsNothing);
+      expect(find.textContaining('出銃包三家'), findsNothing);
+      expect(find.textContaining('每馬加錢'), findsNothing);
+      expect(find.textContaining('兩個數點讀'), findsNothing);
+      // \$10/\$20：出銃／自摸都俾大；中 0 馬 \$20；中 2 馬 \$60
+      expect(find.textContaining('固定規則'), findsWidgets);
+      expect(find.textContaining('中2馬：出銃 \$60'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -107,12 +107,12 @@ void main() {
       final game = GameController(s, repo);
       await game.record(const HandDraft(
           type: HandType.falseHu, winnerIds: [], discarderId: 'a'));
-      expect(game.hands.single.amountOf('a'), -90);
+      expect(game.hands.single.amountOf('a'), -180);
       await game.idle;
       final saved = await repo.loadSession(s.id);
       expect(saved!.rules.paoma.falseHuBao, isTrue);
       expect(saved.rules.paoma.falseHuAllHorses, isFalse);
-      expect(saved.hands.single.amountOf('b'), 30);
+      expect(saved.hands.single.amountOf('b'), 60);
       await game.undo();
       await game.idle;
       expect((await repo.loadSession(s.id))!.hands, isEmpty);
@@ -124,7 +124,7 @@ void main() {
         'paoma': {'stake': 10, 'horses': 4},
       });
       expect(falseHuNote(legacy), '炸糊 全中馬自摸');
-      expect(legacy.falseHuEach, 50);
+      expect(legacy.falseHuEach, 100);
       expect(falseHuNote(RuleSet.fromJson({'capFaan': 10})), '炸糊 10番自摸');
     });
   });

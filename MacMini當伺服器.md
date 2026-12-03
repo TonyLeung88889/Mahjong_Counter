@@ -337,7 +337,7 @@ rsync -a ~/coding/mahjong_counter/server/data/avatars/ /Volumes/Backup/mahjong/a
 
 唔做：router 開公開端口、App 經手錢、將計分邏輯只放伺服器。
 
-## 5. 更新伺服器（例如 1.0.9，包括網頁版）
+## 5. 更新伺服器（例如 1.0.18，包括網頁版）
 
 伺服器資料夾係 `~/coding/mahjong_counter`（`docker-compose.yml` 喺呢度；`server/.env` 同 `server/data/` 淨係喺呢度有）。
 **唔好成個資料夾換走**：只係用 `rsync` 將新 code 抄入去，跳過 `.env` 同 `data`，亦唔刪任何嘢（冇 `--delete`）。
@@ -351,10 +351,12 @@ rsync -a ~/coding/mahjong_counter/server/data/avatars/ /Volumes/Backup/mahjong/a
 set -e
 cd ~/coding/mahjong_counter
 test -f docker-compose.yml && test -f server/.env || { echo "唔係伺服器資料夾，停"; exit 1; }
-# 1. 搵新版（zip 或者 Safari 解壓咗嘅資料夾），要係 1.0.9
-WANT='version: 1.0.9+20'
+# 1. 搵新版（zip 或者 Safari 解壓咗嘅資料夾），要係 1.0.18
+WANT='version: 1.0.25+37'
 SRC=""
 rm -rf /tmp/mj-new && mkdir -p /tmp/mj-new
+# zsh：冇匹配時唔好當字面量（NULL_GLOB）；bash 忽略 setopt
+setopt NULL_GLOB 2>/dev/null || true
 for z in ~/Downloads/mahjong_counter*.zip; do
   [ -f "$z" ] || continue
   rm -rf /tmp/mj-new/* && unzip -q "$z" -d /tmp/mj-new
@@ -366,7 +368,7 @@ if [ -z "$SRC" ]; then
     if grep -qF "$WANT" "${d}app/pubspec.yaml" 2>/dev/null; then SRC="${d%/}"; break; fi
   done
 fi
-[ -n "$SRC" ] && test -f "$SRC/docker-compose.yml" && test -f "$SRC/server/web/index.html" || { echo "~/Downloads 搵唔到 1.0.9（zip 或者資料夾），停"; exit 1; }
+[ -n "$SRC" ] && test -f "$SRC/docker-compose.yml" && test -f "$SRC/server/web/index.html" || { echo "~/Downloads 搵唔到 1.0.18（zip 或者資料夾），停"; exit 1; }
 echo "用緊：$SRC"
 # 2. 備份資料庫同 .env
 mkdir -p ~/mahjong-backup

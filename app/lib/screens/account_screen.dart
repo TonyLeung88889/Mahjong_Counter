@@ -17,6 +17,7 @@ import 'email_screens.dart';
 import 'friends_screen.dart';
 import 'linked_accounts_card.dart';
 import 'login_screen.dart';
+import '../push/push_scope.dart';
 import 'paywall_screen.dart';
 import '../widgets/busy_button.dart';
 
@@ -267,6 +268,8 @@ class _AccountScreenState extends State<AccountScreen> {
                 builder: (_) =>
                     FriendsScreen(api: widget.api, repo: widget.repo),
               ),
+            // G-P1-04：可關系統通知（AC 共通）
+            const NotificationSettingsTile(),
             BusyButton(
               key: const Key('logout'),
               kind: BusyKind.text,
@@ -329,6 +332,69 @@ class _PremiumRow extends StatelessWidget {
           const Icon(Icons.chevron_right),
         ],
       ),
+    );
+  }
+}
+
+/// G-P1-04：推播總開關交返 OS（唔做 app 內假開關）。
+class NotificationSettingsTile extends StatefulWidget {
+  const NotificationSettingsTile({super.key});
+
+  @override
+  State<NotificationSettingsTile> createState() =>
+      _NotificationSettingsTileState();
+}
+
+class _NotificationSettingsTileState extends State<NotificationSettingsTile>
+    with WidgetsBindingObserver {
+  bool _enabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final push = PushScope.maybeOf(context);
+    final on = await push?.messaging.areNotificationsEnabled() ?? true;
+    if (mounted) setState(() => _enabled = on);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      key: const Key('notification-settings'),
+      contentPadding: EdgeInsets.zero,
+      leading:
+          Icon(_enabled ? Icons.notifications_active : Icons.notifications_off),
+      title: const Text('牌局通知'),
+      subtitle: Text(_enabled ? '系統允許緊' : '已喺系統關閉'),
+      trailing: const Icon(Icons.settings),
+      onTap: () async {
+        final push = PushScope.maybeOf(context);
+        if (push == null) return;
+        if (!_enabled) {
+          await push.messaging.openSystemNotificationSettings();
+        } else {
+          // Android 13+ 未問過先問；已允許就去系統設定俾人關
+          await push.messaging.requestPermission();
+          await _refresh();
+          if (mounted) await push.messaging.openSystemNotificationSettings();
+        }
+      },
     );
   }
 }

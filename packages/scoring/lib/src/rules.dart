@@ -1,5 +1,6 @@
 import 'models.dart';
 import 'paoma.dart';
+import 'poker.dart';
 
 /// Hong Kong style faan curve. Index = faan.
 /// 10番預設對應 128，用嚟按封頂金額等比放大。
@@ -28,14 +29,16 @@ const List<int> kDefaultFaanMultipliers = [
   4096, // 20
 ];
 
-/// 港麻自摸：每家俾「嗰番嘅底」×呢個倍數（1.0.5 起新牌局預設 1.5）。
+/// 港麻自摸倍數（出銃金額 × 呢個數）。1.0.5 起新牌局預設 1.5。
+/// 1.0.41（zimoRuleVersion≥3）：共收 = round(出銃×倍數)，三家攤分。
+/// 舊版（version 2）：每家 = round(出銃×倍數)，贏家收三家總和。
 const defaultSelfDrawMultiplier = 1.5;
 
 /// 自摸倍數快捷選項（開枱用）。
 const selfDrawMultiplierPresets = [1.0, 1.5, 2.0];
 
-/// 1.0.5 之前存低嘅規則冇呢個版本號：自摸倍數照舊（冇寫就 1 倍）。
-const currentZimoRuleVersion = 2;
+/// 1 = 1.0.5 前（冇寫倍數＝1 倍）；2 = 每家×倍數；3 = 共收×倍數再攤三家。
+const currentZimoRuleVersion = 3;
 
 class RuleSet {
   const RuleSet({
@@ -52,7 +55,10 @@ class RuleSet {
     this.capEnabled = false,
     this.mode = GameMode.hongKong,
     this.paoma = PaomaRules.defaults,
+    this.poker = const PokerRules(),
     this.falseHuBao = false,
+    this.jackpotEnabled = false,
+    this.jackpotAntePerHand,
   });
 
   /// 港麻（清章）炸糊包自摸：false（預設，同 1.0.5 前一樣）＝每位對手收一份
@@ -60,15 +66,38 @@ class RuleSet {
   /// 跑馬仔用 [PaomaRules.falseHuBao]。
   final bool falseHuBao;
 
+  /// 清章 Jackpot 獎池（G-P1-03）。缺欄／false＝關，計分同舊。
+  /// 跑馬／德州唔用；開枱 UI 亦唔顯示。
+  final bool jackpotEnabled;
+
+  /// 每鋪每人注入獎池金額；null＝用 [baseUnit]（最少 1）。
+  final int? jackpotAntePerHand;
+
+  /// 實際每鋪每人 ante。
+  int get effectiveJackpotAnte {
+    final v = jackpotAntePerHand ?? baseUnit;
+    return v < 1 ? 1 : v;
+  }
+
   /// 港式番數定跑馬仔。
   final GameMode mode;
 
   /// 跑馬仔規則（[mode] 係 paoma 先用）。
   final PaomaRules paoma;
 
+  /// 德州規則（[mode] 係 poker 先用）。
+  final PokerRules poker;
+
   bool get isPaoma => mode == GameMode.paoma;
+  bool get isPoker => mode == GameMode.poker;
 
   /// 跑馬仔預設模板。
+  static const pokerDefault = RuleSet(
+    name: '德州撲克',
+    mode: GameMode.poker,
+    poker: PokerRules(),
+  );
+
   static const paomaDefault = RuleSet(
     name: '跑馬仔',
     mode: GameMode.paoma,
@@ -78,10 +107,10 @@ class RuleSet {
   final int baseUnit;
   final ChongMode chongMode;
 
-  /// 港麻自摸每家倍數（跑馬仔唔用）。跟牌局一齊存，舊牌局保留原本計法。
+  /// 港麻自摸倍數（跑馬仔唔用）。跟牌局一齊存，舊牌局保留原本計法。
   final double selfDrawMultiplier;
 
-  /// 1 = 1.0.5 之前嘅規則（開枱沿用上次設定時當 1 倍舊預設）。
+  /// 自摸計法版本：1＝舊 1 倍；2＝每家×倍數；≥3＝共收×倍數再攤三家。
   final int zimoRuleVersion;
   final int? cap;
   final List<int> faanMultipliers;
@@ -129,10 +158,25 @@ class RuleSet {
     return value;
   }
 
-  /// 自摸時每家要付：底 × 倍數，四捨五入到整數蚊（.5 進位；全 App 銀碼都係整數）。
-  /// 例如 3番 \$32 × 1.5 = 每家 \$48，贏家收 \$144。
-  int selfDrawShare(int faan) =>
-      (payoutForFaan(faan) * selfDrawMultiplier).round();
+  /// 自摸共收（贏家總共收到幾多）。
+  /// version≥3：round(出銃 × 倍數)；顯示上通常 = 每家×3。
+  /// 例：出銃 \$256 → 共收 \$384。
+  int selfDrawTotal(int faan) {
+    if (zimoRuleVersion >= 3) {
+      return (payoutForFaan(faan) * selfDrawMultiplier).round();
+    }
+    return selfDrawShare(faan) * 3;
+  }
+
+  /// 自摸每家要付（顯示／炸糊一份）。
+  /// version≥3：round((出銃 × 倍數) / 3)＝「256×1.5/3」；引擎以共收摊输家保零和。
+  /// 例：出銃 \$256 → 每家 \$128。舊版：round(出銃 × 倍數)。
+  int selfDrawShare(int faan) {
+    if (zimoRuleVersion >= 3) {
+      return ((payoutForFaan(faan) * selfDrawMultiplier) / 3).round();
+    }
+    return (payoutForFaan(faan) * selfDrawMultiplier).round();
+  }
 
   /// 炸糊一份：港麻 = 爆番自摸每家（跟自摸倍數）；跑馬仔 = 自摸每家
   /// （全中馬或者冇馬，跑馬仔唔用自摸倍數）。
@@ -166,13 +210,15 @@ class RuleSet {
         for (var n = minFaan < 0 ? 0 : minFaan; n <= capFaan; n++) n,
       ];
 
-  /// 開枱顯示嘅番數表：0番（雞糊）到封頂番，每行（番、出銃、自摸每家）。
-  List<({int faan, int discard, int selfDrawEach})> payoutTable() => [
+  /// 開枱顯示嘅番數表：0番（雞糊）到封頂番，每行（番、出銃、自摸每家、自摸共收）。
+  List<({int faan, int discard, int selfDrawEach, int selfDrawTotal})>
+      payoutTable() => [
         for (var n = 0; n <= capFaan; n++)
           (
             faan: n,
             discard: payoutForFaan(n),
             selfDrawEach: selfDrawShare(n),
+            selfDrawTotal: selfDrawTotal(n),
           ),
       ];
 
@@ -204,10 +250,19 @@ class RuleSet {
         'capEnabled': capEnabled,
         'mode': mode.name,
         if (isPaoma) 'paoma': paoma.toJson(),
-        if (!isPaoma) 'falseHuBao': falseHuBao,
+        if (isPoker) 'poker': poker.toJson(),
+        if (!isPaoma && !isPoker) 'falseHuBao': falseHuBao,
+        if (!isPaoma && !isPoker) 'jackpotEnabled': jackpotEnabled,
+        if (!isPaoma && !isPoker && jackpotAntePerHand != null)
+          'jackpotAntePerHand': jackpotAntePerHand,
       };
 
   factory RuleSet.fromJson(Map<String, dynamic> json) {
+    final mode = GameMode.values.firstWhere(
+      (e) => e.name == json['mode'],
+      orElse: () => GameMode.hongKong,
+    );
+    final hkOnly = mode == GameMode.hongKong;
     return RuleSet(
       name: json['name'] as String? ?? '香港麻雀',
       baseUnit: json['baseUnit'] as int? ?? 1,
@@ -228,15 +283,40 @@ class RuleSet {
       capMoney: json['capMoney'] as int? ??
           (json['baseUnit'] == null ? 128 : (json['baseUnit'] as int) * 128),
       capEnabled: json['capEnabled'] as bool? ?? false,
-      mode: GameMode.values.firstWhere(
-        (e) => e.name == json['mode'],
-        orElse: () => GameMode.hongKong,
-      ),
+      mode: mode,
       paoma: json['paoma'] is Map<String, dynamic>
           ? PaomaRules.fromJson(json['paoma'] as Map<String, dynamic>)
           : PaomaRules.defaults,
+      poker: PokerRules.fromJson(
+        json['poker'] is Map<String, dynamic>
+            ? json['poker'] as Map<String, dynamic>
+            : null,
+      ),
       // 1.0.6 前冇呢個欄：照舊唔包
       falseHuBao: json['falseHuBao'] as bool? ?? false,
+      // G-P1-03：舊場缺欄＝關；跑馬／德州忽略 jackpot*
+      jackpotEnabled:
+          hkOnly && (json['jackpotEnabled'] as bool? ?? false),
+      jackpotAntePerHand:
+          hkOnly ? json['jackpotAntePerHand'] as int? : null,
     );
+  }
+
+  /// Jackpot 欄位同 [other] 一不一致（開場後必須一致）。
+  bool sameJackpotLock(RuleSet other) =>
+      jackpotEnabled == other.jackpotEnabled &&
+      jackpotAntePerHand == other.jackpotAntePerHand;
+
+  /// 開場後鎖 Jackpot：用 [prior] 嘅獎池欄位覆蓋 [incoming]。
+  static RuleSet lockJackpotAfterStart(RuleSet prior, RuleSet incoming) {
+    if (prior.sameJackpotLock(incoming)) return incoming;
+    final j = Map<String, dynamic>.from(incoming.toJson());
+    j['jackpotEnabled'] = prior.jackpotEnabled;
+    if (prior.jackpotAntePerHand != null) {
+      j['jackpotAntePerHand'] = prior.jackpotAntePerHand;
+    } else {
+      j.remove('jackpotAntePerHand');
+    }
+    return RuleSet.fromJson(j);
   }
 }

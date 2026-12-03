@@ -14,6 +14,7 @@ import 'package:mahjong_counter/net/server_config.dart';
 import 'package:mahjong_counter/screens/home_screen.dart';
 import 'package:mahjong_counter/screens/login_screen.dart';
 import 'package:mahjong_counter/screens/web_gate.dart';
+import 'package:mahjong_counter/tutorial/tutorial.dart';
 import 'package:scoring/scoring.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -43,6 +44,7 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
+    suppressAutoTutorial = true;
   });
 
   late AppDatabase db;

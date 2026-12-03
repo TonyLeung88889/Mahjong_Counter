@@ -6,13 +6,17 @@ import 'package:scoring/scoring.dart';
 import '../data/game_repository.dart';
 import '../media/avatar_actions.dart';
 import '../net/api_client.dart';
+import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
+import '../roster/candidate_loader.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/avatar.dart';
+import '../widgets/busy_button.dart';
 import 'hand_ledger_screen.dart';
 import '../widgets/format.dart';
 import '../widgets/mode_filter_bar.dart';
+import '../widgets/play_style_card.dart';
 import '../widgets/ui.dart';
 
 /// 朋友主頁：佢嘅頭像、帳號資料，同埋你同佢嘅對戰（以場計）。
@@ -53,6 +57,10 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       : headToHead(_meId!, _targetId!, filterByMode(_records, _mode));
   List<Player> _players = [];
   String? _note;
+  FriendRelation _relation = FriendRelation.none;
+  String? _username;
+  List<int> _apiPlacements = const [];
+  bool _relationBusy = false;
 
   @override
   void initState() {
@@ -77,24 +85,65 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
 
     final data = await loadMyRecords(repo, widget.api);
     var records = data.records;
-    final targetId = localId ?? widget.otherId ?? 'u:$accountId';
+    // 打法風格用「對方」id：有本機就用本機；否則 u:<帳號>
+    final styleId =
+        localId ?? (accountId != null ? 'u:$accountId' : widget.otherId);
+    final targetId = styleId;
     String? note;
 
-    // 未連結本機玩家：用伺服器嘅對戰紀錄。
-    if (localId == null && accountId != null && widget.api.me != null) {
+    var relation = FriendRelation.none;
+    String? username = widget.remote?.username;
+    var apiPlacements = <int>[];
+    if (username != null && username.isEmpty) username = null;
+
+    // 雀魂風戰績：任何登入用戶都可睇（唔使係好友）。
+    if (accountId != null && widget.api.me != null && widget.api.hasServer) {
       try {
-        final res = await widget.api.headToHead(accountId);
+        final res = await widget.api.userPlayStyle(accountId);
         final byAccount = {
           for (final e in (await repo.accountLinks()).entries) e.value: e.key,
         };
         if (data.meId != null) byAccount[widget.api.me!.id] = data.meId!;
+        // 對方帳號映射到 styleId（本機或 u:）
+        if (localId != null) {
+          byAccount[accountId] = localId;
+        }
         records = mergeRecords(records, [
           for (final s in res['sessions'] as List)
             recordFromServer(s as Map<String, dynamic>, byAccount),
         ]);
+        final u = res['user'];
+        if (u is Map) {
+          final un = u['username'] as String?;
+          if (un != null && un.isNotEmpty) username = un;
+        }
+        apiPlacements = parseRecentPlacements(res['recentPlacements']);
+        final rel = res['relation'] as String?;
+        relation = switch (rel) {
+          'friend' => FriendRelation.friend,
+          'incoming' => FriendRelation.incoming,
+          'outgoing' => FriendRelation.outgoing,
+          _ => FriendRelation.none,
+        };
       } on ApiException catch (e) {
         note = e.isOffline ? '離線' : e.message;
-      }
+        // 後備：好友先試 head-to-head
+        if (!e.isOffline) {
+          try {
+            final res = await widget.api.headToHead(accountId);
+            final byAccount = {
+              for (final e in (await repo.accountLinks()).entries)
+                e.value: e.key,
+            };
+            if (data.meId != null) byAccount[widget.api.me!.id] = data.meId!;
+            if (localId != null) byAccount[accountId] = localId;
+            records = mergeRecords(records, [
+              for (final s in res['sessions'] as List)
+                recordFromServer(s as Map<String, dynamic>, byAccount),
+            ]);
+          } catch (_) {}
+        }
+      } catch (_) {}
     }
 
     Uint8List? avatar = localId == null ? null : await repo.avatarOf(localId);
@@ -102,6 +151,24 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       avatar = await SyncService(repo, widget.api).remoteAvatar(accountId);
     }
     final players = await repo.allPlayers();
+    if ((username == null || username.isEmpty) &&
+        accountId != null &&
+        widget.api.me != null &&
+        widget.api.hasServer) {
+      try {
+        final q = (widget.remote?.username ?? widget.name ?? '').trim();
+        if (q.isNotEmpty) {
+          final hits = await widget.api.searchUsers(q);
+          for (final h in hits) {
+            if (h.user.id == accountId) {
+              username = h.user.username;
+              relation = h.relation;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
     if (!mounted) return;
     setState(() {
       _meId = data.meId;
@@ -112,6 +179,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       _note = note;
       _records = records;
       _targetId = targetId;
+      _relation = relation;
+      _username = username;
+      _apiPlacements = apiPlacements;
       _loading = false;
     });
   }
@@ -135,7 +205,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       appBar: AppBar(
         title: Text(_loading ? '牌友' : _name),
         actions: [
-          if (_accountId != null && widget.api.me != null)
+          if (_accountId != null &&
+              widget.api.me != null &&
+              _relation == FriendRelation.friend)
             PopupMenuButton<String>(
               key: const Key('friend-menu'),
               onSelected: (v) async {
@@ -167,6 +239,19 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                   onChanged: (m) => setState(() => _mode = m),
                 ),
                 const SizedBox(height: 12),
+                if (_targetId != null) ...[
+                  PlayStyleCard(
+                    stats: withRecentPlacements(
+                      playStyleOf(
+                        _targetId!,
+                        filterByMode(_records, _mode),
+                      ),
+                      _apiPlacements,
+                    ),
+                    title: '打法風格',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _h2hCard(),
                 const SizedBox(height: 12),
                 if (_h2h != null)
@@ -225,6 +310,18 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               ),
             ],
           ),
+          if (_accountId != null &&
+              widget.api.me != null &&
+              _accountId != widget.api.me!.id) ...[
+            const SizedBox(height: 10),
+            _FriendActionRow(
+              relation: _relation,
+              busy: _relationBusy,
+              onAdd: _addFriend,
+              onAccept: _acceptFriend,
+              onCancel: _cancelFriend,
+            ),
+          ],
           if (canEditLocal)
             Align(
               alignment: Alignment.centerLeft,
@@ -273,6 +370,72 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     );
   }
 
+  Future<void> _addFriend() async {
+    final u = _username;
+    if (u == null || u.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未搵到對方用戶名')),
+      );
+      return;
+    }
+    setState(() => _relationBusy = true);
+    try {
+      final r = await widget.api.requestFriend(u);
+      await CandidateLoader(widget.repo, widget.api).clearFriendsCache();
+      if (!mounted) return;
+      setState(() {
+        _relation = r;
+        _relationBusy = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _relationBusy = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _acceptFriend() async {
+    final id = _accountId;
+    if (id == null) return;
+    setState(() => _relationBusy = true);
+    try {
+      await widget.api.acceptFriend(id);
+      await CandidateLoader(widget.repo, widget.api).clearFriendsCache();
+      if (!mounted) return;
+      setState(() {
+        _relation = FriendRelation.friend;
+        _relationBusy = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _relationBusy = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _cancelFriend() async {
+    final id = _accountId;
+    if (id == null) return;
+    setState(() => _relationBusy = true);
+    try {
+      await widget.api.cancelFriendRequest(id);
+      await CandidateLoader(widget.repo, widget.api).clearFriendsCache();
+      if (!mounted) return;
+      setState(() {
+        _relation = FriendRelation.none;
+        _relationBusy = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _relationBusy = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
   Future<void> _deleteFriend() async {
     final id = _accountId;
     if (id == null) return;
@@ -299,6 +462,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     );
     if (ok != true || !mounted) return;
     try {
+      await CandidateLoader(widget.repo, widget.api).clearFriendsCache();
       await widget.api.deleteFriend(id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -458,5 +622,63 @@ class _SharedRow extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _FriendActionRow extends StatelessWidget {
+  const _FriendActionRow({
+    required this.relation,
+    required this.busy,
+    required this.onAdd,
+    required this.onAccept,
+    required this.onCancel,
+  });
+
+  final FriendRelation relation;
+  final bool busy;
+  final VoidCallback onAdd;
+  final VoidCallback onAccept;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget label(String t) => busyOr(
+          busy,
+          FittedBox(fit: BoxFit.scaleDown, child: Text(t, maxLines: 1)),
+        );
+    final style = FilledButton.styleFrom(
+      minimumSize: const Size(double.infinity, 40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    final out = OutlinedButton.styleFrom(
+      minimumSize: const Size(double.infinity, 40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    return switch (relation) {
+      FriendRelation.none => FilledButton(
+          key: const Key('profile-add-friend'),
+          style: style,
+          onPressed: busy ? null : withHaptic(onAdd),
+          child: label('加好友'),
+        ),
+      FriendRelation.incoming => FilledButton(
+          key: const Key('profile-accept-friend'),
+          style: style,
+          onPressed: busy ? null : withHaptic(onAccept),
+          child: label('接受好友'),
+        ),
+      FriendRelation.outgoing => OutlinedButton(
+          key: const Key('profile-cancel-friend'),
+          style: out,
+          onPressed: busy ? null : onCancel,
+          child: label('已送出邀請'),
+        ),
+      FriendRelation.friend => OutlinedButton(
+          key: const Key('profile-is-friend'),
+          style: out,
+          onPressed: null,
+          child: label('已是好友'),
+        ),
+    };
   }
 }

@@ -1,3 +1,5 @@
+import 'package:scoring/scoring.dart';
+
 class Account {
   const Account({
     required this.id,
@@ -29,9 +31,34 @@ class FriendItem {
 }
 
 class SavedGroup {
-  const SavedGroup({required this.id, required this.name});
+  const SavedGroup({
+    required this.id,
+    required this.name,
+    this.iconVersion,
+    this.updatedAt = 0,
+    this.hasIcon = false,
+    this.rulesJson,
+    this.ownerId,
+    this.iAmOwner = true,
+    this.memberCount = 0,
+  });
   final String id;
   final String name;
+  final int? iconVersion;
+  final int updatedAt;
+  final bool hasIcon;
+
+  /// 圈子預設玩法（RuleSet JSON 字串）；未設定就 null。
+  final String? rulesJson;
+
+  /// 伺服器擁有者帳號 id；本機自建可能暫時 null。
+  final String? ownerId;
+
+  /// 我係咪呢個圈子嘅擁有者（成員只讀）。
+  final bool iAmOwner;
+
+  /// 成員人數（guild roster）。
+  final int memberCount;
 }
 
 class SessionSummary {
@@ -76,4 +103,18 @@ class LedgerRow {
   final int hu;
   final int chong;
   final int zimo;
+}
+
+/// 用戶自訂快捷玩法（本機 + 可上雲）。
+class SavedRulesPreset {
+  const SavedRulesPreset({
+    required this.id,
+    required this.name,
+    required this.rules,
+    required this.updatedAt,
+  });
+  final String id;
+  final String name;
+  final RuleSet rules;
+  final int updatedAt;
 }

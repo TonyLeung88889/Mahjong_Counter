@@ -31,8 +31,11 @@ const c = Player(id: 'c', name: '阿芬');
 /// 假伺服器：可以熄／開；記住每個 PUT。
 class FakeServer {
   bool down = true;
+  Duration putDelay = Duration.zero;
   final puts = <String, List<Map<String, dynamic>>>{};
   final calls = <String>[];
+  /// 模擬雲端圈子（GET 回傳後 syncGroups 會 upsertSyncedGroup→notifyChanged）。
+  List<Map<String, dynamic>> remoteGroups = const [];
 
   int get putCount => puts.values.fold(0, (n, l) => n + l.length);
 
@@ -43,6 +46,7 @@ class FakeServer {
             headers: {'content-type': 'application/json; charset=utf-8'});
         final path = req.url.path;
         if (req.method == 'PUT' && path.startsWith('/sessions/')) {
+          if (putDelay > Duration.zero) await Future<void>.delayed(putDelay);
           puts
               .putIfAbsent(path.substring('/sessions/'.length), () => [])
               .add(jsonDecode(req.body) as Map<String, dynamic>);
@@ -50,6 +54,15 @@ class FakeServer {
         }
         if (path == '/health') return ok({'ok': true});
         if (path == '/me') return ok(user);
+        if (path == '/me/groups') return ok(remoteGroups);
+        if (req.method == 'PUT' && path.startsWith('/me/groups/')) {
+          return ok({
+            'id': path.split('/').last,
+            'iconVersion': null,
+          });
+        }
+        if (path == '/me/rules-presets') return ok([]);
+        if (path == '/me/sessions' || path == '/sessions') return ok([]);
         return http.Response('{}', 404);
       });
 }
@@ -265,5 +278,70 @@ void main() {
     await api.setBaseUrl('');
     await sync.kick();
     expect(sync.state, SyncState.disabled);
+  });
+
+  test('背景 kick 唔轉「同步中」；只有 syncNow 先轉圈', () async {
+    server.down = false;
+    server.putDelay = const Duration(milliseconds: 120);
+    await net(() async {
+      final s = await playOneHand();
+      final quiet = sync.kick();
+      // 背景：全程唔應該係 syncing
+      expect(sync.state, isNot(SyncState.syncing),
+          reason: '背景刷新／自動推唔好轉同步字樣');
+      await quiet;
+      expect(sync.state, SyncState.idle);
+      expect(await repo.isPendingSync(s.id), isFalse);
+
+      server.putDelay = const Duration(milliseconds: 200);
+      await repo.insertHand(
+        s.id,
+        s.record(const HandDraft(type: HandType.draw, winnerIds: [])),
+      );
+      final visible = sync.syncNow();
+      expect(sync.state, SyncState.syncing, reason: '手動同步先顯示同步中');
+      await visible;
+      expect(sync.state, SyncState.idle);
+      expect(syncStatusLabel(sync.state, sync.pending).$2, '已同步 ✓');
+    });
+  });
+
+  test('同步途中 notifyChanged（圈子 upsert）唔會令「同步中」死循環', () async {
+    server.down = false;
+    server.putDelay = const Duration(milliseconds: 150);
+    // 至少一個雲端圈子：syncGroups → upsertSyncedGroup → notifyChanged
+    server.remoteGroups = [
+      {
+        'id': 'g1',
+        'name': '週末局',
+        'updatedAt': 1,
+        'memberIds': ['u1'],
+        'members': [
+          {'id': 'u1', 'displayName': '阿明'},
+        ],
+        'iAmOwner': true,
+        'ownerId': 'u1',
+      },
+    ];
+    await net(() async {
+      sync.start();
+      await pumpEventQueue();
+      await playOneHand();
+      // 等 debounce 開同步 + 途中再 spam notify（似 hydrate／多個圈子）
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      for (var i = 0; i < 25; i++) {
+        repo.notifyChanged();
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await pumpEventQueue();
+      expect(sync.state, SyncState.idle, reason: '同步完應 idle，唔好一直「同步中」');
+      expect(server.putCount, greaterThanOrEqualTo(1));
+      // 再等一陣：唔好因為 upsert 通知再踢入 syncing
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await pumpEventQueue();
+      expect(sync.state, SyncState.idle);
+      expect(syncStatusLabel(sync.state, sync.pending).$2, '已同步 ✓');
+    });
   });
 }

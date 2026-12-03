@@ -37,6 +37,7 @@ extension EmailRoutes on Api {
       ..._publicUser(r),
       'email': r['email'],
       'emailVerified': r['email_key'] != null,
+      'pushEnabled': (r['push_enabled'] as int?) != 0,
       // 只有伺服器設定嘅管理員先會有；App 見到先顯示「管理後台」入口
       if (r['role'] == adminRole && r['email_key'] != null) 'role': adminRole,
       if (pending != null && pending.email != r['email'])

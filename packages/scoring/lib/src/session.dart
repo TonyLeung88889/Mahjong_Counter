@@ -170,14 +170,137 @@ class GameSession {
 
   int get nextIndex => hands.length + 1;
 
+  /// 而家獎池餘額（跟最後一鋪 [HandResult.jackpotPoolAfter] 減未 Undo 嘅退回）。
+  /// 關 Jackpot／舊場＝0。
+  int get jackpotPool {
+    if (!rules.jackpotEnabled || rules.isPaoma || rules.isPoker) return 0;
+    var pool = hands.isEmpty ? 0 : hands.last.jackpotPoolAfter;
+    for (final e in extras) {
+      if (e.kind != ExtraKind.jackpotRefund) continue;
+      if (e.afterHand != hands.length) continue;
+      for (final d in e.deltas) {
+        pool -= d.amount;
+      }
+    }
+    return pool < 0 ? 0 : pool;
+  }
+
   HandResult record(HandDraft draft) {
-    final result = engine.score(
+    final scored = engine.score(
       index: nextIndex,
       players: _seats,
       draft: draft,
     );
+    final result = _withJackpot(scored);
     hands.add(result);
     return result;
+  }
+
+  /// 將注入／派發併入 [base] deltas；關＝原樣。
+  HandResult _withJackpot(HandResult base) {
+    if (!rules.jackpotEnabled || rules.isPaoma || rules.isPoker) return base;
+    final ante = rules.effectiveJackpotAnte;
+    final seats = _seats;
+    if (seats.isEmpty || ante < 1) return base;
+
+    final prev = hands.isEmpty ? 0 : hands.last.jackpotPoolAfter;
+    final injectTotal = ante * seats.length;
+    var pool = prev + injectTotal;
+
+    final shouldAward = (base.type == HandType.selfDraw ||
+            base.type == HandType.discard) &&
+        base.winnerIds.isNotEmpty &&
+        pool > 0;
+    var awardTotal = 0;
+    final awardOf = <String, int>{};
+    if (shouldAward) {
+      awardTotal = pool;
+      final winners = base.winnerIds;
+      final n = winners.length;
+      final share = awardTotal ~/ n;
+      var left = awardTotal - share * n;
+      for (final id in winners) {
+        final add = share + (left > 0 ? 1 : 0);
+        if (left > 0) left--;
+        awardOf[id] = add;
+      }
+      pool = 0;
+    }
+
+    final amounts = <String, int>{
+      for (final d in base.deltas) d.playerId: d.amount,
+    };
+    for (final p in seats) {
+      amounts[p.id] = (amounts[p.id] ?? 0) - ante;
+    }
+    for (final e in awardOf.entries) {
+      amounts[e.key] = (amounts[e.key] ?? 0) + e.value;
+    }
+
+    // 確保在座每位都有 delta 行（注入後可能原本 0）
+    for (final p in seats) {
+      amounts.putIfAbsent(p.id, () => 0);
+    }
+
+    final meta = {for (final d in base.deltas) d.playerId: d};
+    final orderedIds = <String>[
+      for (final p in seats) p.id,
+      for (final id in amounts.keys)
+        if (!seats.any((p) => p.id == id)) id,
+    ];
+    return HandResult(
+      index: base.index,
+      type: base.type,
+      winnerIds: base.winnerIds,
+      discarderId: base.discarderId,
+      faan: base.faan,
+      baoPlayerId: base.baoPlayerId,
+      note: base.note,
+      horses: base.horses,
+      jackpotInject: injectTotal,
+      jackpotAward: awardTotal,
+      jackpotPoolAfter: pool,
+      deltas: [
+        for (final id in orderedIds)
+          PlayerDelta(
+            playerId: id,
+            amount: amounts[id] ?? 0,
+            hu: meta[id]?.hu ?? 0,
+            chong: meta[id]?.chong ?? 0,
+            zimo: meta[id]?.zimo ?? 0,
+          ),
+      ],
+    );
+  }
+
+  /// 場結算前：剩餘獎池平均退回在座；已 0／已退過就 null。
+  ExtraPayment? refundJackpotPool() {
+    if (isSettled) throw ScoreException('已找數，唔可以再改');
+    final pool = jackpotPool;
+    if (pool <= 0) return null;
+    final seats = _seats;
+    if (seats.isEmpty) return null;
+    final n = seats.length;
+    final share = pool ~/ n;
+    var left = pool - share * n;
+    final deltas = <PlayerDelta>[];
+    for (final p in seats) {
+      final add = share + (left > 0 ? 1 : 0);
+      if (left > 0) left--;
+      if (add != 0) {
+        deltas.add(PlayerDelta(playerId: p.id, amount: add));
+      }
+    }
+    if (deltas.isEmpty) return null;
+    final e = ExtraPayment(
+      afterHand: hands.length,
+      seq: _nextSeq(),
+      kind: ExtraKind.jackpotRefund,
+      actorId: seats.first.id,
+      deltas: deltas,
+    );
+    extras.add(e);
+    return e;
   }
 
   /// 換人：[seat] 號位（0–3）由而家坐嗰個換成 [incoming]。
@@ -200,6 +323,35 @@ class GameSession {
     _seats[seat] = incoming;
     swaps.add(s);
     return s;
+  }
+
+  /// 找數調整：寫入一筆 [ExtraKind.settleAdjust]，令 [nets] 變成目標場淨額。
+  /// [deltaByPlayer] 合計必須為 0。
+  ExtraPayment recordSettleAdjust(Map<String, int> deltaByPlayer) {
+    if (isSettled) throw ScoreException('已找數，唔可以再改');
+    var sum = 0;
+    for (final v in deltaByPlayer.values) {
+      sum += v;
+    }
+    if (sum != 0) {
+      throw ScoreException('找數調整合計必須為 0（而家 $sum）');
+    }
+    final actorId = deltaByPlayer.keys.isNotEmpty
+        ? deltaByPlayer.keys.first
+        : (_seats.isNotEmpty ? _seats.first.id : participants.first.id);
+    final e = ExtraPayment(
+      afterHand: hands.length,
+      seq: _nextSeq(),
+      kind: ExtraKind.settleAdjust,
+      actorId: actorId,
+      deltas: [
+        for (final e in deltaByPlayer.entries)
+          if (e.value != 0) PlayerDelta(playerId: e.key, amount: e.value),
+      ],
+    );
+    if (e.deltas.isEmpty) return e;
+    extras.add(e);
+    return e;
   }
 
   /// 記一次槓或者追豬（金額跟 [rules] 嘅跑馬仔設定）。
@@ -338,6 +490,15 @@ class GameSession {
       };
 
   List<Transfer> settlement() => settle(nets());
+
+  /// 原貌找數：逐鋪／槓轉帳串起（見 [originalAppearanceTransfers]）。
+  List<Transfer> originalSettlement() {
+    final groups = <List<PlayerDelta>>[
+      for (final h in hands) h.deltas,
+      for (final e in extras) e.deltas,
+    ];
+    return originalAppearanceTransfers(groups);
+  }
 
   String settlementText() => formatSettlementText(
         title: '今晚找數（$title）',

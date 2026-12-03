@@ -87,6 +87,7 @@ extension AccountRoutes on Api {
       for (final sql in [
         'DELETE FROM email_codes WHERE user_id = ?',
         'DELETE FROM tokens WHERE user_id = ?',
+        'DELETE FROM device_tokens WHERE user_id = ?',
         'DELETE FROM identities WHERE user_id = ?',
         'DELETE FROM entitlements WHERE user_id = ?',
         'DELETE FROM suggestion_dismissals WHERE user_id = ?1 OR other_id = ?1',
@@ -111,6 +112,8 @@ extension AccountRoutes on Api {
       rethrow;
     }
     _removeAvatarFiles(uid);
+    _purgeOwnedGroups(uid);
+    _purgeOwnedRulesPresets(uid);
     return hadSubscription;
   }
 

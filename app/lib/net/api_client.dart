@@ -49,6 +49,9 @@ class ApiException implements Exception {
   /// 伺服器話呢場已經刪咗（410）。
   bool get isSessionDeleted => statusCode == 410;
 
+  /// 已找數場改帳被拒（409 SESSION_LOCKED）。
+  bool get isSessionLocked => code == 'SESSION_LOCKED';
+
   /// 冇權／搵唔到（例如唔係枱主）。
   bool get isForbiddenOrMissing => statusCode == 403 || statusCode == 404;
 
@@ -73,6 +76,7 @@ class RemoteUser {
     this.emailVerified = false,
     this.pendingEmail,
     this.role,
+    this.pushEnabled = true,
   });
 
   final String id;
@@ -96,6 +100,9 @@ class RemoteUser {
   /// 伺服器頭像版本（上傳時間）；null = 冇頭像。
   final int? avatarVersion;
 
+  /// G-P1-04：產品推播 opt-out；舊 BE 缺欄當 true。
+  final bool pushEnabled;
+
   factory RemoteUser.fromJson(Map<String, dynamic> json) => RemoteUser(
         id: json['id'] as String,
         username: json['username'] as String,
@@ -106,6 +113,7 @@ class RemoteUser {
         emailVerified: json['emailVerified'] == true,
         pendingEmail: json['pendingEmail'] as String?,
         role: json['role'] as String?,
+        pushEnabled: json['pushEnabled'] != false,
       );
 
   Map<String, dynamic> toJson() => {
@@ -117,6 +125,7 @@ class RemoteUser {
         'emailVerified': emailVerified,
         if (pendingEmail != null) 'pendingEmail': pendingEmail,
         if (role != null) 'role': role,
+        'pushEnabled': pushEnabled,
       };
 }
 
@@ -596,9 +605,48 @@ class ApiClient {
         await _send('POST', '/billing/verify', body: p.toJson()),
       );
 
+  // ---- G-P1-04 推播 device token（BE：MJ-NEXT-G-P1-04-api-draft.md） ----
+  /// 登出前由 [PushService] 暫存，logout 時一併 unregister（async 讀 store）。
+  Future<String?> Function()? pendingPushToken;
+
+  Future<Map<String, dynamic>> registerPushDevice({
+    required String token,
+    String platform = 'android',
+    String? appVersion,
+  }) =>
+      _send('PUT', '/me/device-tokens', body: {
+        'token': token,
+        'platform': platform,
+        if (appVersion != null) 'appVersion': appVersion,
+      });
+
+  Future<void> unregisterPushDevice(String token) =>
+      _send('DELETE', '/me/device-tokens', body: {'token': token});
+
+  /// `pushEnabled:false` = opt-out（token 可留）；true 恢復。
+  Future<RemoteUser> setPushEnabled(bool enabled) async {
+    final json = await _send('PATCH', '/me', body: {'pushEnabled': enabled});
+    me = RemoteUser.fromJson(json);
+    await _cacheMe(me);
+    return me!;
+  }
+
+  /// GET /me 最新 `pushEnabled`（缺欄當 true）。
+  Future<bool> fetchPushEnabled() async {
+    final user = await fetchMe();
+    return user.pushEnabled;
+  }
+
   /// 登出：清走 token（盡量通知伺服器作廢），但「記住我」嘅帳號密碼保留。
+  /// 推播 token 先 unregister，唔好 logout 後仲推俾已登出帳號。
   Future<void> logout() async {
+    final pushToken = await pendingPushToken?.call();
     if (token != null && hasServer) {
+      if (pushToken != null && pushToken.isNotEmpty) {
+        try {
+          await unregisterPushDevice(pushToken);
+        } catch (_) {}
+      }
       try {
         await _send('POST', '/logout');
       } catch (_) {}
@@ -640,7 +688,7 @@ class ApiClient {
   Future<FriendLists> friends() async {
     final json = await _send('GET', '/friends');
     List<RemoteUser> parse(String key) => [
-          for (final u in json[key] as List)
+          for (final u in (json[key] as List? ?? const []))
             RemoteUser.fromJson(u as Map<String, dynamic>),
         ];
     return FriendLists(
@@ -732,6 +780,151 @@ class ApiClient {
   Future<void> deleteAvatar() async {
     final json = await _send('DELETE', '/me/avatar');
     me = RemoteUser.fromJson(json);
+  }
+
+  // ---------- 好友分類／圈子（私人，跟帳號同步）----------
+
+  Future<List<Map<String, dynamic>>> listGroups() async {
+    final json = await _send('GET', '/me/groups');
+    return (json['groups'] as List? ?? const []).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> putGroup(
+    String id, {
+    required String name,
+    required List<String> memberIds,
+    required int updatedAt,
+    String? rulesJson,
+  }) =>
+      _send('PUT', '/me/groups/$id', body: {
+        'name': name,
+        'memberIds': memberIds,
+        'updatedAt': updatedAt,
+        'rulesJson': rulesJson,
+      });
+
+  Future<void> deleteRemoteGroup(String id) async {
+    await _send('DELETE', '/me/groups/$id');
+  }
+
+  // ---------- 自訂快捷玩法 ----------
+
+  Future<List<Map<String, dynamic>>> listRulesPresets() async {
+    final json = await _send('GET', '/me/rules-presets');
+    return (json['presets'] as List? ?? const []).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> putRulesPreset(
+    String id, {
+    required String name,
+    required String rulesJson,
+    required int updatedAt,
+  }) =>
+      _send('PUT', '/me/rules-presets/$id', body: {
+        'name': name,
+        'rulesJson': rulesJson,
+        'updatedAt': updatedAt,
+      });
+
+  Future<void> deleteRemoteRulesPreset(String id) async {
+    await _send('DELETE', '/me/rules-presets/$id');
+  }
+  // ---------- guild 聊天／共享快捷／統計 ----------
+
+  Future<List<Map<String, dynamic>>> listGroupMessages(
+    String groupId, {
+    int after = 0,
+    int limit = 50,
+  }) async {
+    final json = await _send(
+      'GET',
+      '/me/groups/$groupId/messages?after=$after&limit=$limit',
+    );
+    return (json['messages'] as List? ?? const []).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> postGroupMessage(
+    String groupId, {
+    required String body,
+    String? id,
+  }) =>
+      _send('POST', '/me/groups/$groupId/messages', body: {
+        'body': body,
+        if (id != null) 'id': id,
+      });
+
+  Future<List<Map<String, dynamic>>> listGroupPresets(String groupId) async {
+    final json = await _send('GET', '/me/groups/$groupId/presets');
+    return (json['presets'] as List? ?? const []).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> putGroupPreset(
+    String groupId,
+    String presetId, {
+    required String name,
+    required String rulesJson,
+    required int updatedAt,
+  }) =>
+      _send('PUT', '/me/groups/$groupId/presets/$presetId', body: {
+        'name': name,
+        'rulesJson': rulesJson,
+        'updatedAt': updatedAt,
+      });
+
+  Future<void> deleteGroupPreset(String groupId, String presetId) async {
+    await _send('DELETE', '/me/groups/$groupId/presets/$presetId');
+  }
+
+  Future<Map<String, dynamic>> groupStats(String groupId) =>
+      _send('GET', '/me/groups/$groupId/stats');
+
+  Future<Map<String, dynamic>> uploadGroupIcon(
+      String id, Uint8List bytes) async {
+    _requireServer();
+    late http.Response res;
+    try {
+      res = await http
+          .post(
+            _u('/me/groups/$id/icon'),
+            headers: {
+              'content-type': 'image/jpeg',
+              ..._authHeaders,
+            },
+            body: bytes,
+          )
+          .timeout(timeout);
+    } catch (_) {
+      throw ApiException('連唔到伺服器 $baseUrl');
+    }
+    final json = _decode(res.body);
+    if (res.statusCode >= 400) {
+      throw ApiException(
+        json['error'] as String? ?? '伺服器錯誤 ${res.statusCode}',
+        statusCode: res.statusCode,
+        code: json['code'] as String?,
+      );
+    }
+    return json;
+  }
+
+  Future<Map<String, dynamic>> deleteGroupIcon(String id) async =>
+      _send('DELETE', '/me/groups/$id/icon');
+
+  Future<Uint8List?> fetchGroupIcon(String id) async {
+    _requireServer();
+    late http.Response res;
+    try {
+      res = await http
+          .get(_u('/me/groups/$id/icon'), headers: _headers)
+          .timeout(timeout);
+    } catch (_) {
+      throw ApiException('連唔到伺服器 $baseUrl');
+    }
+    if (res.statusCode == 404) return null;
+    if (res.statusCode >= 400) {
+      throw ApiException('攞唔到分類圖示', statusCode: res.statusCode);
+    }
+    return res.bodyBytes;
   }
 
   // ---------- 管理後台（伺服器逐個請求查角色）----------
@@ -867,8 +1060,14 @@ class ApiClient {
   /// 枱主刪除牌局（伺服器放返座位）。
   Future<void> deleteSession(String id) => _send('DELETE', '/sessions/$id');
 
-  Future<void> putSession(String id, Map<String, dynamic> payload) =>
+  Future<Map<String, dynamic>> putSession(
+          String id, Map<String, dynamic> payload) =>
       _send('PUT', '/sessions/$id', body: payload);
+
+  /// 用房間碼入進行中牌局（Premium 網上功能）。
+  Future<Map<String, dynamic>> joinByCode(String code) =>
+      _send('POST', '/sessions/join',
+          body: {'code': code.trim().toUpperCase()});
 
   /// 伺服器健康檢查時限（判斷要唔要轉本機）。
   static const healthTimeout = Duration(seconds: 3);
@@ -896,9 +1095,103 @@ class ApiClient {
   Future<void> transferHost(String sessionId, String userId) =>
       _send('POST', '/sessions/$sessionId/host', body: {'userId': userId});
 
+  /// §33 poker append-only action（client_id 去重）。回傳含 server `seq`。
+  Future<Map<String, dynamic>> postPokerAction(
+    String sessionId,
+    Map<String, dynamic> action,
+  ) =>
+      _send('POST', '/sessions/$sessionId/poker/actions', body: {
+        'clientId': action['client_id'] ?? action['clientId'],
+        'playerId': action['player_id'] ?? action['playerId'],
+        'seq': action['seq'] ?? 0,
+        'type': action['type'],
+        'action': action,
+      });
+
+  /// actions + latestSeq（server 單調）。
+  Future<({List<Map<String, dynamic>> actions, int latestSeq})>
+      pokerActionsDetailed(
+    String sessionId, {
+    int after = 0,
+  }) async {
+    final json = await _send(
+      'GET',
+      '/sessions/$sessionId/poker/actions',
+      query: {'after': '$after'},
+    );
+    return (
+      actions: [
+        for (final a in (json['actions'] as List? ?? const []))
+          a as Map<String, dynamic>,
+      ],
+      latestSeq: (json['latestSeq'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> pokerActions(
+    String sessionId, {
+    int after = 0,
+  }) async {
+    final r = await pokerActionsDetailed(sessionId, after: after);
+    return r.actions;
+  }
+
   /// 一場牌局（有份先睇到）：連逐鋪資料（`game`）。
   Future<Map<String, dynamic>> session(String id) =>
       _send('GET', '/sessions/$id');
+
+  // ---------- G-P1-02 更正申請 ----------
+
+  Future<Map<String, dynamic>> createSessionCorrection(
+    String sessionId, {
+    required Map<String, dynamic> proposed,
+    String? reason,
+  }) =>
+      _send('POST', '/sessions/$sessionId/corrections', body: {
+        'proposed': proposed,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+
+  Future<List<Map<String, dynamic>>> listSessionCorrections(
+      String sessionId) async {
+    final json = await _send('GET', '/sessions/$sessionId/corrections');
+    return (json['corrections'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> getSessionCorrection(
+          String sessionId, String correctionId) =>
+      _send('GET', '/sessions/$sessionId/corrections/$correctionId');
+
+  Future<Map<String, dynamic>> decideSessionCorrection(
+    String sessionId,
+    String correctionId, {
+    required String decision,
+    String? note,
+  }) =>
+      _send('POST', '/sessions/$sessionId/corrections/$correctionId/decide',
+          body: {
+            'decision': decision,
+            if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+          });
+
+  Future<Map<String, dynamic>> cancelSessionCorrection(
+          String sessionId, String correctionId) =>
+      _send('POST', '/sessions/$sessionId/corrections/$correctionId/cancel');
+
+  Future<List<Map<String, dynamic>>> listSessionAudit(
+    String sessionId, {
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final json = await _send(
+      'GET',
+      '/sessions/$sessionId/audit',
+      query: {'limit': '$limit', 'offset': '$offset'},
+    );
+    return (json['entries'] as List? ?? json['audit'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+  }
 
   /// 刪除帳號（伺服器刪資料；共同牌局變返普通名）。成功就登出。
   /// 回傳：仲有冇商店訂閱要自己去取消。
@@ -924,6 +1217,14 @@ class ApiClient {
       _send(
         'GET',
         '/users/$userId/head-to-head',
+        query: mode == null ? null : {'mode': mode},
+      );
+
+  /// 雀魂風戰績：任何登入用戶都可睇（唔使係好友）。
+  Future<Map<String, dynamic>> userPlayStyle(String userId, {String? mode}) =>
+      _send(
+        'GET',
+        '/users/$userId/play-style',
         query: mode == null ? null : {'mode': mode},
       );
 

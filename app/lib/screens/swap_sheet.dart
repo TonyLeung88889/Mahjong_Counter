@@ -118,6 +118,23 @@ class _SwapSheetState extends State<_SwapSheet> {
     if (c != null && c.busy) {
       return setState(() => _error = '${c.name} $busyLabel');
     }
+    // 同一帳號／同一人唔可以重複入座（德州／麻雀一樣）。
+    if (c != null) {
+      final roster = _roster;
+      for (var i = 0; i < widget.game.players.length; i++) {
+        if (i == seat) continue;
+        final seated = roster?.candidateFor(
+          widget.game.players[i].id,
+          widget.game.players[i].name,
+        );
+        if (seated != null && seated.sameAs(c)) {
+          return setState(() => _error = '${c.name} 唔可以坐兩個位');
+        }
+        if (c.playerId != null && widget.game.players[i].id == c.playerId) {
+          return setState(() => _error = '${c.name} 唔可以坐兩個位');
+        }
+      }
+    }
     final Player incoming = c == null
         ? Player(id: widget.game.repo.newId(), name: typed)
         : Player(id: c.playerId ?? widget.game.repo.newId(), name: c.name);

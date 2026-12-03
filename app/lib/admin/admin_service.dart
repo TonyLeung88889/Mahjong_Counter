@@ -122,6 +122,39 @@ class AdminService {
   Future<void> releaseLock(String id) =>
       _do('POST', '/admin/sessions/${_e(id)}/release-lock');
 
+  // 圈子
+  Future<List<Map<String, dynamic>>> groups(
+          {String? status, String q = '', int offset = 0}) async =>
+      _list(
+          await _get('/admin/groups', {
+            if (status != null) 'status': status,
+            'q': q,
+            'offset': '$offset',
+          }),
+          'groups');
+  Future<Map<String, dynamic>> group(String id) =>
+      _get('/admin/groups/${_e(id)}');
+  Future<Map<String, dynamic>> updateGroup(
+    String id, {
+    String? name,
+    String? ownerId,
+    List<String>? memberIds,
+    Object? rulesJson,
+    bool clearRules = false,
+  }) {
+    final body = <String, dynamic>{
+      if (name != null) 'name': name,
+      if (ownerId != null) 'ownerId': ownerId,
+      if (memberIds != null) 'memberIds': memberIds,
+      if (clearRules) 'rulesJson': null,
+      if (!clearRules && rulesJson != null) 'rulesJson': rulesJson,
+    };
+    return _do('PATCH', '/admin/groups/${_e(id)}', body: body);
+  }
+
+  Future<void> deleteGroup(String id) =>
+      _do('DELETE', '/admin/groups/${_e(id)}');
+
   // Premium／訂閱
   Future<List<Map<String, dynamic>>> entitlements(
           {String? source, int? expiringDays}) async =>

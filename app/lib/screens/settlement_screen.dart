@@ -1,21 +1,76 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:scoring/scoring.dart';
 
 import '../sync/sync_controller.dart';
 import '../main.dart';
 import '../widgets/avatar.dart';
 import '../widgets/busy_button.dart';
+import '../widgets/confirm_settle.dart';
+import 'correction_sheet.dart';
+import '../widgets/format.dart';
 
-class SettlementScreen extends StatelessWidget {
+class SettlementScreen extends StatefulWidget {
   const SettlementScreen({super.key});
+
+  @override
+  State<SettlementScreen> createState() => _SettlementScreenState();
+}
+
+class _SettlementScreenState extends State<SettlementScreen> {
+  /// 1 = 原數；0.5 = ÷2 等。
+  double _scale = 1;
+  final _capCtrl = TextEditingController();
+  bool _useCap = false;
+
+  /// G-P1-01：精簡（最少筆）／原貌（逐鋪）。
+  bool _originalMode = false;
+
+  @override
+  void dispose() {
+    _capCtrl.dispose();
+    super.dispose();
+  }
+
+  int? get _capAbs {
+    if (!_useCap) return null;
+    final v = int.tryParse(_capCtrl.text.trim());
+    if (v == null || v <= 0) return null;
+    return v;
+  }
+
+  Map<String, int> _adjustedNets(Map<String, int> raw) =>
+      adjustSessionNets(raw, scale: _scale, capAbs: _capAbs);
+
+  List<Transfer> _transfers(dynamic game, Map<String, int> nets) {
+    if (_originalMode) {
+      // 原貌跟流水；調整倍率／上限只作用於精簡確認路徑嘅 nets 顯示時，
+      // 原貌仍按未調整流水對數（AC：加總＝各人場淨額）。
+      return game.session.originalSettlement();
+    }
+    return settle(nets);
+  }
+
+  String _text(dynamic game, Map<String, int> nets, List<Transfer> transfers) =>
+      formatSettlementText(
+        title: '今晚找數（${game.session.title}）',
+        players: game.session.participants,
+        transfers: transfers,
+      );
 
   @override
   Widget build(BuildContext context) {
     final game = GameScope.of(context);
-    final transfers = game.settlement();
+    final rawNets = game.session.nets();
+    final nets = _adjustedNets(rawNets);
+    final transfers = _transfers(game, nets);
+    // 原貌對數用未調整淨額核對
+    // 原貌 transfers 由流水得出，對應 rawNets；精簡對應 nets（可含調整）
     final standings = game.standings.values.toList()
-      ..sort((a, b) => b.net.compareTo(a.net));
-    final text = game.settlementText();
+      ..sort((a, b) =>
+          (nets[b.player.id] ?? b.net).compareTo(nets[a.player.id] ?? a.net));
+    final text = _text(game, nets, transfers);
+    final adjusted = !_mapsEqual(rawNets, nets);
 
     String name(String id) => game.session.playerById(id).name;
     final seated = game.players.map((p) => p.id).toSet();
@@ -35,6 +90,76 @@ class SettlementScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
+          if (!game.locked) ...[
+            ExpansionTile(
+              key: const Key('settle-adjust'),
+              initiallyExpanded: false,
+              maintainState: true,
+              title: Text('調整金額（少用）',
+                  style: Theme.of(context).textTheme.titleMedium),
+              subtitle: Text(
+                adjusted
+                    ? (_scale != 1 && _useCap && _capAbs != null
+                        ? '已套用倍率 $_scale 同上限 \$${_capAbs}'
+                        : _scale != 1
+                            ? '已套用倍率 $_scale'
+                            : '已套用上限 \$${_capAbs}')
+                    : '倍率／上限；預設原數，主路徑直接確認找數',
+                style: TextStyle(
+                  color: adjusted
+                      ? const Color(0xFF9B1D2E)
+                      : const Color(0x991C140E),
+                  fontWeight: adjusted ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: Text(
+                    '可將成場淨額按倍率縮小，或設上限（等比縮放）。確認找數後寫入對帳。',
+                    style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+                  ),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final e in const [
+                      (1.0, '原數'),
+                      (0.5, '÷2'),
+                      (0.2, '÷5'),
+                      (0.1, '÷10'),
+                    ])
+                      ChoiceChip(
+                        key: Key('settle-scale-${e.$1}'),
+                        label: Text(e.$2),
+                        selected: (_scale - e.$1).abs() < 1e-9,
+                        onSelected: (_) => setState(() => _scale = e.$1),
+                      ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('上限金額'),
+                  subtitle: const Text('最大贏家淨額唔超過呢個數（其他人同比縮）'),
+                  value: _useCap,
+                  onChanged: (v) => setState(() => _useCap = v),
+                ),
+                if (_useCap)
+                  TextField(
+                    key: const Key('settle-cap-field'),
+                    controller: _capCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: '上限（例如 100）',
+                      prefixText: '\$',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+              ],
+            ),
+            const Divider(height: 28),
+          ],
           Text('淨勝負', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           for (final s in standings)
@@ -50,20 +175,38 @@ class SettlementScreen extends StatelessWidget {
                 [
                   '糊 ${s.hu}  ·  銃 ${s.chong}  ·  摸 ${s.zimo}',
                   if (role(s.player.id) != null) role(s.player.id)!,
+                  if (adjusted &&
+                      (rawNets[s.player.id] ?? 0) != (nets[s.player.id] ?? 0))
+                    '原本 ${signedMoney(rawNets[s.player.id] ?? 0)}',
                 ].join('\n'),
               ),
               trailing: Text(
-                s.net >= 0 ? '+\$${s.net}' : '-\$${s.net.abs()}',
+                signedMoney(nets[s.player.id] ?? 0),
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: s.net >= 0
+                  color: (nets[s.player.id] ?? 0) >= 0
                       ? const Color(0xFF1B7A4A)
                       : const Color(0xFFB42318),
                 ),
               ),
             ),
           const Divider(height: 32),
-          Text('精簡轉帳（最少筆數）', style: Theme.of(context).textTheme.titleMedium),
+          Text('轉帳方式', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            key: const Key('settle-mode'),
+            segments: const [
+              ButtonSegment(value: false, label: Text('精簡')),
+              ButtonSegment(value: true, label: Text('原貌')),
+            ],
+            selected: {_originalMode},
+            onSelectionChanged: (s) => setState(() => _originalMode = s.first),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _originalMode ? '原貌：按流水逐鋪加總，方便對數' : '精簡：最少筆數轉帳',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
           const SizedBox(height: 8),
           if (transfers.isEmpty)
             const Text('打和，冇人要轉帳。')
@@ -75,13 +218,23 @@ class SettlementScreen extends StatelessWidget {
                 title: Text('${name(t.fromId)} → ${name(t.toId)}'),
                 trailing: Text('\$${t.amount}'),
               ),
+          if (_originalMode) ...[
+            const SizedBox(height: 8),
+            Text(
+              key: const Key('settle-original-checksum'),
+              '原貌核對：各人收付加總＝場淨額（合計 0）',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
           const SizedBox(height: 16),
           if (!game.locked)
             BusyButton(
               key: const Key('confirm-settle'),
               onPressed: () async {
+                final ok = await confirmSettle(context, adjusted: adjusted);
+                if (!ok || !context.mounted) return;
                 try {
-                  await game.markSettled();
+                  await game.markSettled(scale: _scale, capAbs: _capAbs);
                 } catch (e) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -90,17 +243,35 @@ class SettlementScreen extends StatelessWidget {
                   }
                   return;
                 }
-                // 已寫入本機；有伺服器就背景上傳（離線會排隊）
                 if (context.mounted) SyncScope.read(context)?.kick().ignore();
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(const SnackBar(content: Text('已鎖定並寫入對帳')));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(adjusted ? '已按調整金額鎖定並寫入對帳' : '已鎖定並寫入對帳'),
+                    ),
+                  );
                 }
               },
-              label: const Text('確認找數並寫入對帳'),
+              label: Text(adjusted ? '確認調整並找數寫入對帳' : '確認找數並寫入對帳'),
             )
-          else
+          else ...[
             const Text('已找數'),
+            if (game.api != null &&
+                game.api!.hasServer &&
+                game.api!.me != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('request-correction'),
+                onPressed: () => showCorrectionSheet(
+                  context,
+                  game: game,
+                  api: game.api!,
+                ),
+                icon: const Icon(Icons.edit_note),
+                label: const Text('申請更正'),
+              ),
+            ],
+          ],
           const SizedBox(height: 12),
           FilledButton.icon(
             onPressed: () async {
@@ -119,5 +290,13 @@ class SettlementScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  bool _mapsEqual(Map<String, int> a, Map<String, int> b) {
+    if (a.length != b.length) return false;
+    for (final e in a.entries) {
+      if (b[e.key] != e.value) return false;
+    }
+    return true;
   }
 }

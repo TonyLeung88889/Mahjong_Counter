@@ -39,7 +39,7 @@ class PickerFilterBar extends StatelessWidget {
           decoration: InputDecoration(
             isDense: true,
             prefixIcon: const Icon(Icons.search, size: 20),
-            hintText: '搜尋名',
+            hintText: '搜尋名或分類',
             suffixIcon: query.text.isEmpty
                 ? null
                 : IconButton(
@@ -82,7 +82,7 @@ class PickerFilterBar extends StatelessWidget {
   }
 }
 
-/// 開枱冇候選人：短標籤 + 去加朋友。
+/// 開枱冇候選人：短標籤 + 去「好友」頁（加朋友／推薦唔喺開枱）。
 class NoFriendsRow extends StatelessWidget {
   const NoFriendsRow({super.key, this.onAdd});
 
@@ -113,7 +113,7 @@ class NoFriendsRow extends StatelessWidget {
 }
 
 const noFriendsLabel = '未有朋友';
-const addFriendLabel = '加朋友';
+const addFriendLabel = '去好友';
 
 Widget _chip(
   Candidate c,

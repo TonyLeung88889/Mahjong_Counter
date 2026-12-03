@@ -1,7 +1,7 @@
 name: mahjong_counter
 description: 麻雀發燒友：麻雀計分 + 本機 SQLite 帳本
 publish_to: none
-version: 1.0.9+20
+version: 1.0.51+63
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -28,6 +28,8 @@ dependencies:
   crypto: ^3.0.7
   sqflite_common_ffi_web: ^1.2.0
   web: ^1.1.1
+  firebase_core: ^5.1.0
+  firebase_messaging: ^17.0.1
 
 dev_dependencies:
   flutter_test:

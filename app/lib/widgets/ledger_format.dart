@@ -18,12 +18,16 @@ String handHeadline(HandResult h, String Function(String id) name) {
       final w = h.winnerIds.map(name).join('、');
       final multi = h.winnerIds.length > 1 ? '（一炮多響）' : '';
       return '$w 食糊$multi · ${name(h.discarderId ?? '')} 出銃';
+    case HandType.poker:
+      final w = h.winnerIds.map(name).join('、');
+      return '德州 · $w 贏';
   }
 }
 
 /// 「3番」/「雞糊」/「中 2 馬」；流局冇。
 String? handScoreLabel(HandResult h, RuleSet rules) {
   if (h.type == HandType.draw) return null;
+  if (h.type == HandType.poker) return null;
   if (rules.isPaoma) {
     if (h.type == HandType.falseHu) return '全中馬';
     return h.horses == 0 ? '冇中馬' : '中 ${h.horses} 馬';
@@ -52,7 +56,25 @@ String extraLine(ExtraPayment e, String Function(String id) name) {
       final takers = e.deltas.where((d) => d.amount > 0).toList();
       final each = takers.isEmpty ? 0 : takers.first.amount;
       return '$actor 被追豬 · 俾${takers.length}家各 \$$each';
+    case ExtraKind.settleAdjust:
+      return '找數調整金額';
+    case ExtraKind.pokerBuyIn:
+      return '$actor 德州買入';
+    case ExtraKind.jackpotRefund:
+      return '獎池退回（場結清）';
   }
+}
+
+/// 「獎池：注入 $4 · 派發 $4 → 餘 $0」；無關 Jackpot 就 null。
+String? jackpotLedgerLine(HandResult h) {
+  if (h.jackpotInject == 0 && h.jackpotAward == 0 && h.jackpotPoolAfter == 0) {
+    return null;
+  }
+  final parts = <String>[];
+  if (h.jackpotInject > 0) parts.add('注入 \$${h.jackpotInject}');
+  if (h.jackpotAward > 0) parts.add('派發 \$${h.jackpotAward}');
+  parts.add('餘 \$${h.jackpotPoolAfter}');
+  return '獎池：${parts.join(' · ')}';
 }
 
 /// 一行嘅 +/− 文字。

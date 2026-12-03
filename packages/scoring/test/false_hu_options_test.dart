@@ -31,13 +31,13 @@ void expectPaid(HandResult r, int each, {List<Player> players = four}) {
 RuleSet paoma(PaomaRules p) => RuleSet(mode: GameMode.paoma, paoma: p);
 
 void main() {
-  group('跑馬仔炸糊（\$10/\$20、4 隻馬、每馬 \$10）', () {
+  group('跑馬仔炸糊（\$10/\$20、4 隻馬、每馬 \$20＝一個大）', () {
     // (全中馬, 包自摸, 每位對手收)
     const cases = [
-      (true, false, 50), // 預設：10 + 4×10
-      (true, true, 150), // 50 × 3
-      (false, false, 10),
-      (false, true, 30),
+      (true, false, 100), // 預設：大 20 + 4×20
+      (true, true, 300), // 100 × 3
+      (false, false, 20),
+      (false, true, 60),
     ];
     for (final (all, bao, each) in cases) {
       test('全中馬=$all 包自摸=$bao → 每家 \$$each', () {
@@ -88,8 +88,8 @@ void main() {
 
     test('三人枱包自摸：每家收兩家份', () {
       final rules =
-          paoma(PaomaRules.defaults.copyWith(falseHuBao: true)); // 一份 50
-      expectPaid(falseHu(rules, players: three), 100, players: three);
+          paoma(PaomaRules.defaults.copyWith(falseHuBao: true)); // 一份 100
+      expectPaid(falseHu(rules, players: three), 200, players: three);
     });
 
     test('跑馬仔唔用自摸倍數', () {
@@ -97,15 +97,17 @@ void main() {
           mode: GameMode.paoma,
           selfDrawMultiplier: 2,
           paoma: PaomaRules.defaults.copyWith(falseHuBao: true));
-      expectPaid(falseHu(rules), 150);
+      expectPaid(falseHu(rules), 300);
     });
 
-    test('改注碼保留炸糊選項', () {
+    test('改注碼重設為固定規則（炸糊選項跟預設）', () {
       final p = PaomaRules.defaults
           .copyWith(falseHuAllHorses: false, falseHuBao: true)
           .withStake(50);
-      expect(p.falseHuAllHorses, isFalse);
-      expect(p.falseHuBao, isTrue);
+      expect(p.falseHuAllHorses, isTrue);
+      expect(p.falseHuBao, isFalse);
+      expect(p.perHorse, 100);
+      expect(p.reading, StakeReading.allHigh);
     });
 
     test('JSON 來回；舊 JSON 冇欄 = 預設', () {
@@ -120,19 +122,20 @@ void main() {
       });
       expect(legacy.paoma.falseHuAllHorses, isTrue);
       expect(legacy.paoma.falseHuBao, isFalse);
-      expect(legacy.falseHuEach, 50);
+      expect(legacy.falseHuEach, 100);
     });
   });
 
   group('港麻（清章）炸糊（10番 \$128）', () {
     // (自摸倍數, 包自摸, 每位對手收)
+    // v3：共收=round(128×m)；每家=round(共收/3)；包自摸=每家×3
     const cases = [
-      (1.5, false, 192), // 預設：128 × 1.5
-      (1.5, true, 576),
-      (1.0, false, 128),
-      (1.0, true, 384),
-      (2.0, false, 256),
-      (2.0, true, 768),
+      (1.5, false, 64), // 共收 192 → 每家 64
+      (1.5, true, 192),
+      (1.0, false, 43), // 共收 128 → round(128/3)=43
+      (1.0, true, 129),
+      (2.0, false, 85), // 共收 256 → round(256/3)=85
+      (2.0, true, 255),
     ];
     for (final (m, bao, each) in cases) {
       test('自摸 $m 倍、包自摸=$bao → 每家 \$$each', () {
@@ -146,7 +149,7 @@ void main() {
       const r =
           RuleSet(paoma: PaomaRules(falseHuBao: true, falseHuAllHorses: false));
       expect(r.falseHuBao, isFalse);
-      expect(r.falseHuEach, 192);
+      expect(r.falseHuEach, 64);
     });
 
     test('JSON 來回；舊 JSON 冇欄 = 唔包', () {
@@ -157,7 +160,30 @@ void main() {
 
     test('三人枱包自摸：每家收兩家份', () {
       const rules = RuleSet(falseHuBao: true);
-      expectPaid(falseHu(rules, players: three), 192 * 2, players: three);
+      expectPaid(falseHu(rules, players: three), 64 * 2, players: three);
+    });
+  });
+
+
+  group('港麻炸糊跟自摸每家（封頂出銃 \$256 · v3）', () {
+    test('唔包：每家 \$128，詐糊者賠 \$384', () {
+      const rules = RuleSet(capFaan: 10, capMoney: 256);
+      expect(rules.zimoRuleVersion, currentZimoRuleVersion);
+      expect(rules.payoutForFaan(10), 256);
+      expect(rules.selfDrawShare(10), 128);
+      expect(rules.falseHuUnit, 128);
+      expect(rules.falseHuBao, isFalse);
+      expect(rules.falseHuEach, 128);
+      expect(rules.falseHuTotal, 384);
+      expectPaid(falseHu(rules), 128);
+    });
+
+    test('包自摸：每家 \$384，詐糊者賠 \$1152', () {
+      const rules = RuleSet(capFaan: 10, capMoney: 256, falseHuBao: true);
+      expect(rules.falseHuUnit, 128);
+      expect(rules.falseHuEach, 384);
+      expect(rules.falseHuTotal, 1152);
+      expectPaid(falseHu(rules), 384);
     });
   });
 
@@ -172,15 +198,15 @@ void main() {
       );
       session.record(const HandDraft(
           type: HandType.falseHu, winnerIds: [], discarderId: 'e'));
-      expect(session.hands.single.amountOf('s'), 30);
+      expect(session.hands.single.amountOf('s'), 60);
       final back = decodeSession(encodeSession(session));
       expect(back.rules.paoma.falseHuBao, isTrue);
-      expect(back.hands.single.amountOf('s'), 30);
+      expect(back.hands.single.amountOf('s'), 60);
       session.undo();
       expect(session.hands, isEmpty);
       session.record(const HandDraft(
           type: HandType.falseHu, winnerIds: [], discarderId: 's'));
-      expect(session.hands.single.amountOf('e'), 30);
+      expect(session.hands.single.amountOf('e'), 60);
     });
   });
 }

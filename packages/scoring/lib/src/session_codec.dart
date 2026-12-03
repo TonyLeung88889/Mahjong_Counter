@@ -17,7 +17,11 @@ Player _playerFrom(Object? j) {
   return Player(id: m['id'] as String, name: m['name'] as String);
 }
 
-Map<String, dynamic> encodeSession(GameSession s) => {
+Map<String, dynamic> encodeSession(
+  GameSession s, {
+  Map<String, dynamic>? poker,
+}) =>
+    {
       'v': sessionCodecVersion,
       'id': s.id,
       'title': s.title,
@@ -25,6 +29,7 @@ Map<String, dynamic> encodeSession(GameSession s) => {
       'status': s.status.name,
       'startedAt': s.startedAt.millisecondsSinceEpoch,
       if (s.settledAt != null) 'settledAt': s.settledAt!.millisecondsSinceEpoch,
+      if (poker != null) 'poker': poker,
       'players': [for (final p in s.initialPlayers) _player(p)],
       'hands': [
         for (final h in s.hands)
@@ -37,6 +42,12 @@ Map<String, dynamic> encodeSession(GameSession s) => {
             if (h.baoPlayerId != null) 'b': h.baoPlayerId,
             if (h.horses != 0) 'h': h.horses,
             if (h.note != null) 'n': h.note,
+            if (h.jackpotInject != 0) 'ji': h.jackpotInject,
+            if (h.jackpotAward != 0) 'ja': h.jackpotAward,
+            if (h.jackpotInject != 0 ||
+                h.jackpotAward != 0 ||
+                h.jackpotPoolAfter != 0)
+              'jp': h.jackpotPoolAfter,
             'x': [
               for (final d in h.deltas)
                 [d.playerId, d.amount, d.hu, d.chong, d.zimo],
@@ -88,6 +99,9 @@ GameSession decodeSession(Map<String, dynamic> j) {
             baoPlayerId: h['b'] as String?,
             horses: h['h'] as int? ?? 0,
             note: h['n'] as String?,
+            jackpotInject: h['ji'] as int? ?? 0,
+            jackpotAward: h['ja'] as int? ?? 0,
+            jackpotPoolAfter: h['jp'] as int? ?? 0,
             deltas: [
               for (final d in (h['x'] as List).cast<List>())
                 PlayerDelta(
@@ -121,4 +135,12 @@ GameSession decodeSession(Map<String, dynamic> j) {
   } on StateError catch (e) {
     throw FormatException('session json: $e');
   }
+}
+
+/// 從 [encodeSession] JSON 拎出 poker 枱狀態（冇就 null）。
+Map<String, dynamic>? pokerSnapshotFromEncoded(Map<String, dynamic> j) {
+  final p = j['poker'];
+  if (p is Map<String, dynamic>) return p;
+  if (p is Map) return p.cast<String, dynamic>();
+  return null;
 }

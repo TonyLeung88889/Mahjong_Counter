@@ -479,7 +479,8 @@ void main() {
       await old.close();
       final db = await AppDatabase.openAt(path);
       addTearDown(db.db.close);
-      expect(await db.db.getVersion(), 5);
+      // 而家 schema 係 v7（v5 剷 payme／fps；v6 圈子圖示；v7 預設玩法）
+      expect(await db.db.getVersion(), 11);
       for (final t in ['players', 'accounts']) {
         final cols = [
           for (final c in await db.db.rawQuery('PRAGMA table_info($t)'))
@@ -488,6 +489,11 @@ void main() {
         expect(cols, isNot(contains('payme')));
         expect(cols, isNot(contains('fps')));
       }
+      final groupCols = {
+        for (final c in await db.db.rawQuery('PRAGMA table_info(groups)'))
+          c['name']
+      };
+      expect(groupCols, contains('rules_json'));
       final p = (await db.db.query('players')).single;
       expect(p['name'], '阿明');
       expect(p['account_id'], 'u9');
@@ -507,7 +513,7 @@ void main() {
 
   group('開枱', () {
     for (final s in [1.0, 1.3]) {
-      testWidgets('冇朋友：顯示「未有朋友」同加朋友掣（${s}x 320px）', (tester) async {
+      testWidgets('冇朋友：顯示「未有朋友」同「去好友」掣（${s}x 320px）', (tester) async {
         scale = s;
         addTearDown(() => scale = 1.0);
         final api = await client();
@@ -517,35 +523,30 @@ void main() {
         expect(find.byKey(const ValueKey('no-friends')), findsOneWidget);
         expect(find.text(noFriendsLabel), findsOneWidget);
         expect(find.byKey(const ValueKey('setup-add-friend')), findsOneWidget);
+        expect(find.text(addFriendLabel), findsOneWidget);
+        expect(find.text('你可能認識'), findsNothing,
+            reason: '推薦好友唔可以喺開枱頁');
         expect(tester.takeException(), isNull);
       });
     }
 
-    testWidgets('冇伺服器：照顯示「未有朋友」，冇加朋友掣', (tester) async {
+    testWidgets('冇伺服器：照顯示「未有朋友」，冇「去好友」掣', (tester) async {
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}),
           height: 2400);
       expect(find.text(noFriendsLabel), findsOneWidget);
       expect(find.byKey(const ValueKey('setup-add-friend')), findsNothing);
     });
 
-    testWidgets('自摸倍數：預設 1.5 倍；番數表自摸每家跟住變', (tester) async {
+    testWidgets('自摸倍數：固定 1.5 倍；開枱唔再揀；番數表跟住', (tester) async {
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}),
           height: 3000);
-      final chip15 =
-          tester.widget<ChoiceChip>(find.byKey(const ValueKey('zimo-x1.5')));
-      expect(chip15.selected, isTrue);
-      // 預設 10番 \$128：3番 \$8 → 自摸每家 \$12，共收 \$36
+      expect(find.byKey(const ValueKey('zimo-x1.5')), findsNothing);
+      expect(find.byKey(const ValueKey('zimo-x2.0')), findsNothing);
+      expect(find.byKey(const ValueKey('zimo-custom')), findsNothing);
+      expect(find.textContaining('自摸共收'), findsWidgets);
+      // 預設 10番 \$128：3番出銃 \$8 → 共收 \$12，每家 \$4
+      expect(find.text('\$4'), findsWidgets);
       expect(find.text('\$12'), findsWidgets);
-      expect(find.text('\$36'), findsWidgets);
-      await tester.ensureVisible(find.byKey(const ValueKey('zimo-x2.0')));
-      await tester.tap(find.byKey(const ValueKey('zimo-x2.0')));
-      await tester.pump();
-      expect(find.text('\$48'), findsWidgets); // 3番 2 倍 × 3 家
-      await tester.tap(find.byKey(const ValueKey('zimo-custom')));
-      await tester.pump();
-      await tester.enterText(find.byKey(const Key('zimo-custom-field')), '9');
-      await tester.pump();
-      expect(find.text('1–5 倍'), findsOneWidget);
     });
   });
 

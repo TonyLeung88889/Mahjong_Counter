@@ -257,6 +257,167 @@ CREATE TRIGGER IF NOT EXISTS admin_audit_log_no_delete
 BEFORE DELETE ON admin_audit_log
 BEGIN SELECT RAISE(ABORT, 'admin_audit_log is append-only'); END;
 ''');
+  // 1.0.12：好友分類／圈子雲端同步（圖示 + 成員帳號）。私人，只跟擁有者帳號。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS friend_groups (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  icon_version INTEGER,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS friend_groups_owner ON friend_groups(owner_id)',
+  );
+  db.execute('''
+CREATE TABLE IF NOT EXISTS friend_group_members (
+  group_id TEXT NOT NULL,
+  member_user_id TEXT NOT NULL,
+  PRIMARY KEY (group_id, member_user_id)
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS friend_group_members_user '
+    'ON friend_group_members(member_user_id)',
+  );
+  // 1.0.13：房間碼入房；圈子預設玩法跟帳號同步。
+  _addColumnIfMissing(db, 'game_sessions', 'join_code', 'TEXT');
+  db.execute(
+    'CREATE UNIQUE INDEX IF NOT EXISTS game_sessions_join_code '
+    'ON game_sessions(join_code) WHERE join_code IS NOT NULL',
+  );
+  _addColumnIfMissing(db, 'friend_groups', 'rules_json', 'TEXT');
+  // 1.0.16：用戶自訂快捷玩法。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS rules_presets (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  rules_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS rules_presets_owner ON rules_presets(owner_id)',
+  );
+  // 1.0.17：guild 聊天室、共享快捷玩法、牌局掛圈子 id（統計用）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS friend_group_messages (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS friend_group_messages_group '
+    'ON friend_group_messages(group_id, created_at)',
+  );
+  db.execute('''
+CREATE TABLE IF NOT EXISTS friend_group_presets (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  rules_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER,
+  created_by TEXT NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS friend_group_presets_group '
+    'ON friend_group_presets(group_id)',
+  );
+  _addColumnIfMissing(db, 'game_sessions', 'group_id', 'TEXT');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS game_sessions_group '
+    'ON game_sessions(group_id)',
+  );
+  // 1.0.25：§33 poker append-only actions（client_id 去重）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS poker_actions (
+  session_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  player_id TEXT NOT NULL,
+  action_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, client_id)
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS poker_actions_session '
+    'ON poker_actions(session_id, seq)',
+  );
+  // G-P1-02：已找數更正申請 + 用戶帳本 audit（append-only）
+  db.execute('''
+CREATE TABLE IF NOT EXISTS session_corrections (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  requester_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  proposed_payload TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at INTEGER,
+  decide_note TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS session_corrections_session '
+    'ON session_corrections(session_id, created_at)',
+  );
+  db.execute(
+    "CREATE UNIQUE INDEX IF NOT EXISTS session_corrections_one_pending "
+    "ON session_corrections(session_id) WHERE status = 'pending'",
+  );
+  db.execute('''
+CREATE TABLE IF NOT EXISTS session_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  who TEXT NOT NULL,
+  action TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS session_audit_session '
+    'ON session_audit(session_id, id)',
+  );
+  db.execute('''
+CREATE TRIGGER IF NOT EXISTS session_audit_no_update
+BEFORE UPDATE ON session_audit
+BEGIN SELECT RAISE(ABORT, 'session_audit is append-only'); END;
+''');
+  db.execute('''
+CREATE TRIGGER IF NOT EXISTS session_audit_no_delete
+BEFORE DELETE ON session_audit
+BEGIN SELECT RAISE(ABORT, 'session_audit is append-only'); END;
+''');
+  // G-P1-04：產品推播裝置 token（唔同 Billing RTDN）
+  db.execute('''
+CREATE TABLE IF NOT EXISTS device_tokens (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS device_tokens_user ON device_tokens(user_id)',
+  );
+  // 1 = 收產品推播；0 = 關（系統設定／PATCH /me）
+  _addColumnIfMissing(db, 'users', 'push_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
   ensureUsernameIndex(db);
   return db;
 }

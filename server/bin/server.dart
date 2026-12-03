@@ -87,6 +87,7 @@ Future<void> main(List<String> args) async {
     androidPackage: config.androidPackage,
     mailer: config.mailer,
     rtdnAuth: config.rtdnAuth,
+    pushSender: config.pushSender,
   );
   // 清走舊嘅防濫用紀錄同過期驗證碼
   Timer.periodic(_pruneEvery, (_) {

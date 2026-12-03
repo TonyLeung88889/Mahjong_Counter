@@ -23,7 +23,9 @@ enum SyncState {
 /// 幾時推：每次有改動（記鋪／改鋪／刪鋪、換人、槓／追豬、開枱／找數、
 /// 改個人資料／頭像／圈子名）之後延遲 [debounce]；開 App（第一格畫面之後）；
 /// 返回前景；App 轉去背景前即刻推；失敗後按退避時間自動再試
-/// （網絡返嚟之後最遲一個退避週期就會上傳）。手動「同步」只係後備。
+/// （網絡返嚟之後最遲一個退避週期就會上傳）。手動「同步」只係後備，
+/// 亦係唯一會令晶片轉「同步中…」嘅入口；背景自動推／hydrate／重試保持安靜
+/// （仍顯示「已同步 ✓」／「未同步 N」，唔為常規 refresh 轉圈）。
 /// 上傳用 `PUT /sessions/<id>`（按 id 覆蓋），重試唔會重複。
 class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   SyncController(
@@ -31,7 +33,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     this.api, {
     this.attemptTimeout = const Duration(seconds: 20),
     this.healthyRecheck = const Duration(minutes: 10),
-    this.debounce = const Duration(milliseconds: 1500),
+    this.debounce = const Duration(milliseconds: 350),
     this.entitlements,
   }) {
     entitlements?.addListener(_onEntitlement);
@@ -82,6 +84,9 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   bool _observing = false;
   bool _disposed = false;
 
+  /// 手動 syncNow 先顯示轉圈；背景 kick／hydrate／重試保持安靜。
+  bool _visibleSync = false;
+
   /// 退避：30 秒、1 分、2 分、4 分，最多 5 分鐘。
   static Duration retryDelay(int failures) {
     final secs = 30 * (1 << (failures - 1).clamp(0, 4));
@@ -109,10 +114,19 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     kick();
   }
 
+  /// 同步途中 upsertSyncedGroup／hydrate 等會 notifyChanged；
+  /// 若再 debounce→kick→_again，晶片會永遠停喺「同步中…」。
+  bool _resyncAfter = false;
+
   void _onLocalChange() {
     if (_disposed) return;
     _refreshCount();
     if (!enabled) return;
+    // 同步自己寫庫唔好再排一次 kick（否則 _again 死循環）。
+    if (_running) {
+      _resyncAfter = true;
+      return;
+    }
     _debounceTimer?.cancel();
     _debounceTimer = Timer(debounce, () {
       _debounceTimer = null;
@@ -155,7 +169,9 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 手動「同步」：同一個 frame 就顯示「同步中…」，唔使等網絡。
+  /// 背景自動推／hydrate／重試唔行呢度——常規 refresh 唔轉圈。
   Future<void> syncNow() {
+    _visibleSync = true;
     if (!_disposed && enabled && state != SyncState.syncing) {
       state = SyncState.syncing;
       _notify();
@@ -167,16 +183,41 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> kick() async {
     if (_disposed) return;
     if (_running) {
+      // 手動／前景／flush：做完再跑一輪。本機 changes 唔經呢度（見 _onLocalChange）。
       _again = true;
       return;
     }
     _running = true;
     _retry?.cancel();
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
     try {
       do {
         _again = false;
+        // 每一輪開始清；同步自己嘅寫庫會再標，收尾先決定要唔要跟進。
+        _resyncAfter = false;
         await _attempt();
       } while (_again && !_disposed);
+      // 同步期間若有「真·未上傳牌局」改動，延遲再推；唔好為 dirty 圈子／
+      // upsert 通知即刻再 kick（否則永遠「同步中」）。
+      if (_resyncAfter && !_disposed && enabled) {
+        _resyncAfter = false;
+        final n = await _safeCount();
+        if (n > 0) {
+          _debounceTimer?.cancel();
+          _debounceTimer = Timer(debounce, () {
+            _debounceTimer = null;
+            kick();
+          });
+        } else {
+          // 例如圈子 push 失敗留 dirty：退避再試，唔好密密轉。
+          try {
+            if ((await repo.dirtyGroups()).isNotEmpty) {
+              _schedule(healthyRecheck);
+            }
+          } catch (_) {}
+        }
+      }
     } finally {
       _running = false;
     }
@@ -187,6 +228,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     _wasAllowed = enabled;
     if (!enabled) {
       state = SyncState.disabled;
+      _visibleSync = false;
       _notify();
       return;
     }
@@ -195,13 +237,18 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     if (!serverReachable) {
       failures += 1;
       state = SyncState.offline;
+      _visibleSync = false;
       pending = await _safeCount();
       _schedule(retryDelay(failures));
       _notify();
       return;
     }
-    state = SyncState.syncing;
-    _notify();
+    // 安靜背景同步：保持 idle／「未同步 N」，唔標 syncing。
+    // 只有 syncNow（_visibleSync）先轉「同步中…」。
+    if (_visibleSync && state != SyncState.syncing) {
+      state = SyncState.syncing;
+      _notify();
+    }
     SyncOutcome outcome;
     try {
       outcome =
@@ -217,6 +264,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     if (outcome.emailUnverified) {
       // 伺服器話未驗證：更新帳號狀態，停同步（本機照記）
       state = SyncState.disabled;
+      _visibleSync = false;
       try {
         await api.fetchMe();
       } catch (_) {}
@@ -225,22 +273,26 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (outcome.premiumRequired) {
       state = SyncState.disabled;
+      _visibleSync = false;
       _notify();
       await entitlements?.lapse();
       return;
     }
     if (outcome.skipped) {
       state = SyncState.disabled;
+      _visibleSync = false;
     } else if (outcome.offline) {
       serverReachable = false;
       failures += 1;
       state = SyncState.offline;
+      _visibleSync = false;
       _schedule(retryDelay(failures));
     } else {
       failures = 0;
       lastSyncedAt = DateTime.now();
       state = SyncState.idle;
-      // 拉返其他機／雲端舊局，主頁先有嘢睇
+      _visibleSync = false;
+      // 拉返其他機／雲端舊局（安靜 hydrate；唔再標同步中）
       try {
         await SyncService(repo, api).hydrateLocalSessions();
       } catch (_) {}

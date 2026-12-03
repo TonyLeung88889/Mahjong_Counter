@@ -20,7 +20,7 @@ class CandidateSection {
   final List<String> groupIds;
 }
 
-enum SectionKind { self, sameGroup, friends, local }
+enum SectionKind { self, sameGroup, friends, otherAccount, local }
 
 /// 搵「同圈」分類。
 ///
@@ -72,7 +72,7 @@ bool matchesQuery(Candidate c, String query) {
       (c.handle?.toLowerCase().contains(q) ?? false);
 }
 
-/// 排好嘅分段清單：自己 → 同圈（未落場）→ 其他好友 → 本機玩家。
+/// 排好嘅分段清單：自己 → 同圈（未落場）→ 其他好友 → 其他帳號 → 本機玩家。
 ///
 /// 「自己」永遠排第一段（唔計分類篩選）；[selfMovable] = true（開枱）時
 /// 坐咗第二個位都照顯示，撳落去就搬位（由畫面處理）。
@@ -80,6 +80,9 @@ bool matchesQuery(Candidate c, String query) {
 /// [seated] 已坐喺枱嘅人會剔走（亦用嚟計同圈）；[exclude] 只剔走唔計票
 /// （例如換人時要走嗰個）；[query] 按名搜尋；[filterGroupId] 只顯示
 /// 某分類嘅成員（未有本機紀錄嘅好友唔會喺任何分類）。空段唔回傳。
+///
+/// **本機玩家**淨係 name-only（冇帳號連結）。圈子 hydrate 產生、未係好友
+/// 嘅帳號列入「其他帳號」，唔好同本機客人撈埋——唔會當成「新加入好友」。
 List<CandidateSection> rankCandidates({
   required List<Candidate> candidates,
   required List<Candidate> seated,
@@ -120,12 +123,15 @@ List<CandidateSection> rankCandidates({
   ];
   final same = <Candidate>[];
   final friends = <Candidate>[];
+  final other = <Candidate>[];
   final local = <Candidate>[];
   for (final c in pool) {
     if (suggested.any(groupsOf(c).contains)) {
       same.add(c);
     } else if (c.friend) {
       friends.add(c);
+    } else if (c.accountId != null) {
+      other.add(c);
     } else {
       local.add(c);
     }
@@ -142,6 +148,9 @@ List<CandidateSection> rankCandidates({
       ),
     if (friends.isNotEmpty)
       CandidateSection(kind: SectionKind.friends, title: '好友', items: friends),
+    if (other.isNotEmpty)
+      CandidateSection(
+          kind: SectionKind.otherAccount, title: '其他帳號', items: other),
     if (local.isNotEmpty)
       CandidateSection(kind: SectionKind.local, title: '本機玩家', items: local),
   ];

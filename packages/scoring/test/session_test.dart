@@ -26,7 +26,7 @@ void main() {
     ));
 
     var s = session.standings();
-    expect(s['you']!.net, 8 - 6); // 2番 \$4 自摸 1.5 倍 = 每家 \$6
+    expect(s['you']!.net, 8 - 2); // 2番 \$4 自摸共收 1.5×= \$6 → 每家 \$2
     expect(s['mei']!.zimo, 1);
     expect(s['ming']!.chong, 1);
     expect(session.nets().values.fold<int>(0, (a, b) => a + b), 0);

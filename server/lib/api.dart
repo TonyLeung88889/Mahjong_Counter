@@ -22,6 +22,7 @@ import 'billing/entitlements.dart';
 import 'billing/rtdn_auth.dart';
 import 'billing/store_clients.dart';
 import 'mail/mailer.dart';
+import 'push/push_sender.dart';
 import 'sessions/live_seats.dart';
 import 'web/web_app.dart';
 import 'web/web_session.dart';
@@ -31,6 +32,10 @@ part 'routes/admin_routes.dart';
 part 'routes/billing_routes.dart';
 part 'routes/email_routes.dart';
 part 'routes/identity_routes.dart';
+part 'routes/group_routes.dart';
+part 'routes/rules_preset_routes.dart';
+part 'routes/correction_routes.dart';
+part 'routes/push_routes.dart';
 
 /// 頭像最大 512 KB（App 會先裁成 256×256 JPEG，通常 20–40 KB）。
 const maxAvatarBytes = 512 * 1024;
@@ -72,7 +77,9 @@ class Api {
     this.rtdnAuth,
     SignedPayloadVerifier? appleNotifications,
     this.dbPath,
-  })  : _clock = clock ?? DateTime.now,
+    PushSender? pushSender,
+  })  : pushSender = pushSender ?? LoggingPushSender(),
+        _clock = clock ?? DateTime.now,
         adminAccounts = AdminAccounts(db, passwordHasher, clock: clock),
         auditLog = AuditLog(db, clock: clock),
         dbConsole =
@@ -104,6 +111,9 @@ class Api {
 
   /// 寄驗證碼（冇設定 = 唔開新帳號、唔寄碼）。
   final Mailer mailer;
+
+  /// G-P1-04 產品推播（缺 FCM 密鑰＝dry-run；唔影響 Billing RTDN）。
+  final PushSender pushSender;
 
   /// 防濫用次數限制。
   final AbuseLimits limits;
@@ -173,6 +183,8 @@ class Api {
       ..post('/logout', _logout)
       ..get('/me', _me)
       ..patch('/me', _updateMe)
+      ..put('/me/device-tokens', _registerDeviceToken)
+      ..delete('/me/device-tokens', _unregisterDeviceToken)
       ..post('/me/email', _requestEmail)
       ..post('/me/email/resend', _resendEmail)
       ..post('/me/email/verify', _verifyEmail)
@@ -197,20 +209,45 @@ class Api {
       ..get('/friends/suggestions', online(_suggestions))
       ..post('/friends/suggestions/<id>/dismiss', online(_dismissSuggestion))
       ..delete('/friends/<id>', online(_deleteFriend))
+      ..get('/me/groups', online(_listGroups))
+      ..put('/me/groups/<id>', online(_putGroup))
+      ..delete('/me/groups/<id>', online(_deleteGroup))
+      ..post('/me/groups/<id>/icon', online(_uploadGroupIcon))
+      ..delete('/me/groups/<id>/icon', online(_deleteGroupIcon))
+      ..get('/me/groups/<id>/icon', online(_getGroupIcon))
+      ..get('/me/groups/<id>/messages', online(_listGroupMessages))
+      ..post('/me/groups/<id>/messages', online(_postGroupMessage))
+      ..get('/me/groups/<id>/presets', online(_listGroupPresets))
+      ..put('/me/groups/<id>/presets/<presetId>', online(_putGroupPreset))
+      ..delete('/me/groups/<id>/presets/<presetId>', online(_deleteGroupPreset))
+      ..get('/me/groups/<id>/stats', online(_groupStats))
+      ..get('/me/rules-presets', online(_listRulesPresets))
+      ..put('/me/rules-presets/<id>', online(_putRulesPreset))
+      ..delete('/me/rules-presets/<id>', online(_deleteRulesPreset))
       ..post('/users/<id>/block', online(_block))
       ..delete('/users/<id>/block', online(_unblock))
       ..post('/me/avatar', online(_uploadAvatar))
       ..delete('/me/avatar', online(_deleteAvatar))
       ..get('/users/<id>/avatar', online(_getAvatar))
       ..put('/sessions/<id>', online(_putSession))
+      ..post('/sessions/<id>/corrections', online(_createCorrection))
+      ..get('/sessions/<id>/corrections', online(_listCorrections))
+      ..get('/sessions/<id>/corrections/<cid>', online(_getCorrection))
+      ..post('/sessions/<id>/corrections/<cid>/decide', online(_decideCorrection))
+      ..post('/sessions/<id>/corrections/<cid>/cancel', online(_cancelCorrection))
+      ..get('/sessions/<id>/audit', online(_listSessionAudit))
+      ..post('/sessions/join', online(_joinByCode))
       ..get('/me/sessions', online(_mySessions))
       ..get('/me/live-sessions', online(_myLiveSessions))
       ..get('/sessions/<id>', online(_getSession))
       ..post('/sessions/<id>/host', online(_transferHost))
+      ..post('/sessions/<id>/poker/actions', online(_postPokerAction))
+      ..get('/sessions/<id>/poker/actions', online(_getPokerActions))
       // 刪自己嘅牌局唔使 Premium（訂閱過期都可以清走）
       ..delete('/sessions/<id>', _deleteSession)
       ..delete('/me', _deleteAccount)
       ..get('/users/<id>/head-to-head', online(_headToHead))
+      ..get('/users/<id>/play-style', online(_userPlayStyle))
       ..post('/users/live-status', online(_liveStatus));
     _mountAdmin(router);
 
@@ -504,6 +541,19 @@ VALUES (?, ?, ?, '', ?, ?)
       db.execute(
         'UPDATE users SET display_name = ? WHERE id = ?',
         [displayName, id],
+      );
+    }
+    // G-P1-04：產品推播開關（關＝唔送；亦可 DELETE device-tokens）
+    if (body.containsKey('pushEnabled')) {
+      final pe = body['pushEnabled'];
+      final on = pe == true || pe == 1 || pe == '1' || pe == 'true';
+      final off = pe == false || pe == 0 || pe == '0' || pe == 'false';
+      if (!on && !off) {
+        return _json({'error': 'pushEnabled 要係 bool'}, status: 400);
+      }
+      db.execute(
+        'UPDATE users SET push_enabled = ? WHERE id = ?',
+        [on ? 1 : 0, id],
       );
     }
     return _json(_userById(id) ?? {'error': '搵唔到用戶'});
@@ -858,18 +908,24 @@ WHERE f.user_id = ? AND f.status = 'pending'
       'SELECT status FROM friends WHERE user_id = ? AND friend_id = ?',
       [id, other],
     );
+    var invited = false;
     if (existing.isEmpty) {
       db.execute(
         "INSERT INTO friends (user_id, friend_id, status, created_at) "
         "VALUES (?, ?, 'pending', ?)",
         [id, other, now],
       );
+      invited = true;
     } else if (existing.first['status'] == 'deleted') {
       db.execute(
         "UPDATE friends SET status = 'pending', created_at = ? "
         "WHERE user_id = ? AND friend_id = ?",
         [now, id, other],
       );
+      invited = true;
+    }
+    if (invited) {
+      await _notifyFriendInvite(fromUserId: id, toUserId: other);
     }
     return _json({'ok': true, 'relation': 'outgoing'});
   }
@@ -1039,7 +1095,7 @@ VALUES (?, ?, 'accepted', ?)
       return _json({'error': parsed.error}, status: 400);
     }
     final existing = db.select(
-      'SELECT owner_id FROM game_sessions WHERE id = ?',
+      'SELECT owner_id, settled_at, payload FROM game_sessions WHERE id = ?',
       [sessionId],
     );
     if (existing.isNotEmpty && existing.first['owner_id'] != id) {
@@ -1052,7 +1108,41 @@ VALUES (?, ?, 'accepted', ?)
         status: 409,
       );
     }
-    final members = {...parsed.userIds, id};
+    // G-P1-02：已找數後唔可以靠一般 PUT 改帳本（players／transfers／流水）
+    if (existing.isNotEmpty && existing.first['settled_at'] != null) {
+      final oldPayload = jsonDecode(existing.first['payload'] as String)
+          as Map<String, dynamic>;
+      if (_settledLedgerChanged(oldPayload, parsed)) {
+        return _json(
+          {
+            'error': '已找數場請用更正申請改帳',
+            'code': 'SESSION_LOCKED',
+          },
+          status: 409,
+        );
+      }
+    }
+    // G-P1-03：已有鋪之後唔可以改 Jackpot 開關／ante（開枱前先設定）
+    if (existing.isNotEmpty) {
+      final oldPayload = jsonDecode(existing.first['payload'] as String)
+          as Map<String, dynamic>;
+      final jackpotLock =
+          jackpotRulesMidSessionChange(oldPayload, parsed.payload);
+      if (jackpotLock != null) {
+        return _json(
+          {'error': jackpotLock, 'code': 'SESSION_LOCKED'},
+          status: 409,
+        );
+      }
+    }
+    final prevHands = existing.isEmpty
+        ? 0
+        : gameHandsCount(
+            (jsonDecode(existing.first['payload'] as String)
+                    as Map<String, dynamic>)['game'],
+          );
+    final prevSettled =
+        existing.isNotEmpty && existing.first['settled_at'] != null;
     final already = existing.isEmpty
         ? const <String>{}
         : {
@@ -1061,6 +1151,12 @@ VALUES (?, ?, 'accepted', ?)
                 [sessionId]))
               r['user_id'] as String,
           };
+    // 進行中：保留用房間碼入嚟嘅旁觀者；完場：只留有打過／枱主。
+    final members = {
+      ...parsed.userIds,
+      id,
+      if (parsed.isLive) ...already,
+    };
     for (final m in members) {
       if (m != id && !already.contains(m) && !_areFriends(id, m)) {
         return _json({'error': '只可以標記你嘅好友'}, status: 403);
@@ -1070,6 +1166,19 @@ VALUES (?, ?, 'accepted', ?)
     // 一人一場進行中：上傳者（枱主）同坐喺枱嘅帳號唔可以喺另一場。
     // BEGIN IMMEDIATE + live_seats PRIMARY KEY 防兩部機同時搶。
     final seated = {...parsed.seatedUserIds, id};
+    String? joinCode;
+    if (parsed.isLive) {
+      final prev = existing.isEmpty
+          ? null
+          : db.select(
+              'SELECT join_code FROM game_sessions WHERE id = ?',
+              [sessionId],
+            );
+      joinCode = prev == null || prev.isEmpty
+          ? null
+          : prev.first['join_code'] as String?;
+      joinCode ??= _allocateJoinCode(db);
+    }
     db.execute('BEGIN IMMEDIATE');
     try {
       if (parsed.isLive) {
@@ -1081,21 +1190,25 @@ VALUES (?, ?, 'accepted', ?)
       }
       db.execute(
         'INSERT INTO game_sessions '
-        '(id, owner_id, title, group_name, started_at, settled_at, payload, updated_at) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+        '(id, owner_id, title, group_name, group_id, started_at, settled_at, payload, updated_at, join_code) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
         'ON CONFLICT(id) DO UPDATE SET title = excluded.title, '
-        'group_name = excluded.group_name, started_at = excluded.started_at, '
+        'group_name = excluded.group_name, group_id = excluded.group_id, '
+        'started_at = excluded.started_at, '
         'settled_at = excluded.settled_at, payload = excluded.payload, '
-        'updated_at = excluded.updated_at',
+        'updated_at = excluded.updated_at, '
+        'join_code = excluded.join_code',
         [
           sessionId,
           id,
           parsed.title,
           parsed.groupName,
+          parsed.groupId,
           parsed.startedAt,
           parsed.settledAt,
           jsonEncode(parsed.payload),
           now,
+          joinCode,
         ],
       );
       db.execute(
@@ -1124,7 +1237,76 @@ VALUES (?, ?, 'accepted', ?)
       db.execute('ROLLBACK');
       rethrow;
     }
-    return _json({'ok': true, 'id': sessionId});
+    final newHands = gameHandsCount(parsed.payload['game']);
+    if (newHands > prevHands) {
+      await _notifyHandRecorded(sessionId: sessionId, actorId: id);
+    }
+    if (!prevSettled && parsed.settledAt != null) {
+      await _notifySettlementProduced(sessionId: sessionId, actorId: id);
+    }
+    return _json({
+      'ok': true,
+      'id': sessionId,
+      if (joinCode != null) 'joinCode': joinCode,
+    });
+  }
+
+  /// POST /sessions/join {code}：用房間碼入進行中牌局（唔使已經係好友）。
+  /// Premium 網上功能閘（online middleware）。加入後可以喺 live-sessions 見到同旁觀。
+  Future<Response> _joinByCode(Request request) async {
+    final id = _userId(request);
+    if (id == null) return _json({'error': '未登入'}, status: 401);
+    final raw = await request.readAsString();
+    final body = _body(request, raw);
+    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
+    final code = (body['code'] as String?)?.trim().toUpperCase() ?? '';
+    if (!RegExp(r'^[A-Z0-9]{4,8}$').hasMatch(code)) {
+      return _json({'error': '房間碼無效'}, status: 400);
+    }
+    final rows = db.select(
+      'SELECT g.id, g.owner_id, g.title, g.payload, g.updated_at, g.join_code, '
+      "COALESCE(u.display_name, '已刪除帳號') AS owner_name "
+      'FROM game_sessions g '
+      'LEFT JOIN users u ON u.id = g.owner_id '
+      'WHERE g.join_code = ?',
+      [code],
+    );
+    if (rows.isEmpty) {
+      return _json({'error': '搵唔到呢個房間碼', 'code': 'BAD_CODE'}, status: 404);
+    }
+    final r = rows.first;
+    final payload =
+        jsonDecode(r['payload'] as String) as Map<String, dynamic>;
+    if (payload['live'] != true || r['updated_at'] == null) {
+      return _json({'error': '呢場已經完咗'}, status: 410);
+    }
+    final cutoff =
+        _clock().millisecondsSinceEpoch - liveSessionMaxAge.inMilliseconds;
+    if ((r['updated_at'] as int) < cutoff) {
+      return _json({'error': '呢場已經過期'}, status: 410);
+    }
+    final sessionId = r['id'] as String;
+    // 已經喺場就直接回。
+    final mine = db.select(
+      'SELECT 1 FROM session_members WHERE session_id = ? AND user_id = ?',
+      [sessionId, id],
+    );
+    if (mine.isEmpty) {
+      // 旁觀入房唔佔 live_seats（唔坐枱）；只加入會員名單。
+      db.execute(
+        'INSERT OR IGNORE INTO session_members (session_id, user_id) VALUES (?, ?)',
+        [sessionId, id],
+      );
+    }
+    return _json({
+      'ok': true,
+      'id': sessionId,
+      'joinCode': r['join_code'],
+      'title': r['title'],
+      'ownerId': r['owner_id'],
+      'ownerName': r['owner_name'],
+      'live': true,
+    });
   }
 
   /// POST /sessions/<id>/host {userId}：枱主將「枱主」轉俾呢場另一個有連結
@@ -1241,6 +1423,492 @@ VALUES (?, ?, 'accepted', ?)
     return _json({'busy': liveSeats.busy(allowed).toList()..sort()});
   }
 
+  /// POST /sessions/<id>/poker/actions — append-only；client_id 去重（先於權限／turn）。
+  /// 權限：session member；非 host-only 必須係自己座位；街注必須輪到。
+  Future<Response> _postPokerAction(Request request, String sessionId) async {
+    final userId = _userId(request);
+    if (userId == null) return _json({'error': '未登入'}, status: 401);
+    final body = _body(request, await request.readAsString());
+    if (body == null) {
+      return _json({'error': 'bad json', 'code': 'BAD_REQUEST'}, status: 400);
+    }
+    final clientId = (body['clientId'] as String?)?.trim() ??
+        (body['client_id'] as String?)?.trim();
+    final playerId = (body['playerId'] as String?)?.trim() ??
+        (body['player_id'] as String?)?.trim();
+    final seq = (body['seq'] as num?)?.toInt() ?? 0;
+    final action = body['action'] is Map
+        ? Map<String, dynamic>.from(body['action'] as Map)
+        : Map<String, dynamic>.from(body);
+    if (clientId == null ||
+        clientId.isEmpty ||
+        playerId == null ||
+        playerId.isEmpty) {
+      return _json({'error': 'clientId/playerId required', 'code': 'BAD_REQUEST'},
+          status: 400);
+    }
+    // G-P1-06：弱網重試先查 client_id，唔好喺 turn／權限之後先 dedup（否則會誤 NOT_YOUR_ACTION）
+    final prior = db.select(
+      'SELECT seq FROM poker_actions WHERE session_id = ? AND client_id = ?',
+      [sessionId, clientId],
+    );
+    if (prior.isNotEmpty) {
+      final existingSeq = (prior.first['seq'] as num?)?.toInt() ?? 0;
+      return _json({'ok': true, 'deduped': true, 'seq': existingSeq});
+    }
+    final rows = db.select(
+      'SELECT owner_id, settled_at, payload FROM game_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (rows.isEmpty) {
+      return _json({'error': 'not found', 'code': 'NOT_FOUND'}, status: 404);
+    }
+    if (rows.first['settled_at'] != null) {
+      return _json(
+        {'error': '已找數場唔可以再記 live 行動', 'code': 'SESSION_LOCKED'},
+        status: 409,
+      );
+    }
+    final ownerId = rows.first['owner_id'] as String;
+    final payloadRaw = rows.first['payload'] as String?;
+    final member = db.select(
+      'SELECT 1 FROM session_members WHERE session_id = ? AND user_id = ?',
+      [sessionId, userId],
+    );
+    if (member.isEmpty && ownerId != userId) {
+      return _json({'error': 'not a member', 'code': 'FORBIDDEN'}, status: 403);
+    }
+    final type = (action['type'] as String?) ?? (body['type'] as String?) ?? '';
+    const hostOnly = {
+      'set_winners',
+      'set_button',
+      'start_hand',
+      'settle',
+      'pick_winners',
+      'end_hand',
+    };
+    const streetTypes = {
+      'fold',
+      'check',
+      'call',
+      'check_or_call',
+      'raise_to',
+      'raise',
+      'bet',
+    };
+    final isHostOp = hostOnly.contains(type);
+    final isStreet = streetTypes.contains(type);
+    if (isHostOp && ownerId != userId) {
+      return _json({'error': '只有枱主可以', 'code': 'NOT_HOST'}, status: 403);
+    }
+    // AC-5：chips 模式唔接受 live 街注（FE 亦無 action bar）；host-only 仍准
+    if (isStreet && _pokerIsChipsMode(payloadRaw)) {
+      return _json(
+        {'error': '有籌碼模式唔用 live action', 'code': 'NOT_YOUR_ACTION'},
+        status: 403,
+      );
+    }
+    if (!isHostOp) {
+      // action 內 player_id 必須同頂層 playerId 一致，防偽造代人行動
+      final actionPid = (action['player_id'] ?? action['playerId'])?.toString();
+      if (actionPid != null &&
+          actionPid.isNotEmpty &&
+          actionPid != playerId) {
+        return _json(
+          {'error': '唔可以代操作', 'code': 'NOT_YOUR_ACTION'},
+          status: 403,
+        );
+      }
+      final allowed = _pokerPlayerOwnedBy(
+        payloadRaw,
+        userId,
+        playerId,
+      );
+      if (!allowed) {
+        return _json(
+          {'error': '唔可以代操作', 'code': 'NOT_YOUR_ACTION'},
+          status: 403,
+        );
+      }
+    }
+    // AC-1：街注必須係而家行動者（重構 action log；無 start_hand → 拒）
+    if (isStreet) {
+      final expected = _pokerExpectedStreetActor(
+        sessionId: sessionId,
+        payload: payloadRaw,
+      );
+      if (expected == null || expected != playerId) {
+        return _json(
+          {'error': '唔係你行動', 'code': 'NOT_YOUR_ACTION'},
+          status: 403,
+        );
+      }
+    }
+    // Raise／Bet：最低加注＝上個注碼兩倍（all-in 例外）
+    if (type == 'raise_to' || type == 'raise' || type == 'bet') {
+      final illegal = _pokerIllegalRaise(
+        sessionId: sessionId,
+        action: action,
+      );
+      if (illegal != null) {
+        return _json(
+          {'error': illegal, 'code': 'MIN_RAISE'},
+          status: 400,
+        );
+      }
+    }
+    final now = _clock().millisecondsSinceEpoch;
+    // Server 單調 seq（唔用各機 client seq，避免漏拉）
+    final maxRows = db.select(
+      'SELECT COALESCE(MAX(seq), 0) AS m FROM poker_actions WHERE session_id = ?',
+      [sessionId],
+    );
+    final serverSeq = ((maxRows.first['m'] as num?)?.toInt() ?? 0) + 1;
+    try {
+      db.execute(
+        'INSERT INTO poker_actions '
+        '(session_id, client_id, seq, user_id, player_id, action_json, created_at) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [
+          sessionId,
+          clientId,
+          serverSeq,
+          userId,
+          playerId,
+          jsonEncode(action),
+          now,
+        ],
+      );
+    } catch (_) {
+      // 競態：兩請求同 client_id 同時過 early check → 仍回已有 seq
+      final existing = db.select(
+        'SELECT seq FROM poker_actions WHERE session_id = ? AND client_id = ?',
+        [sessionId, clientId],
+      );
+      final existingSeq = existing.isEmpty
+          ? serverSeq
+          : (existing.first['seq'] as num?)?.toInt() ?? serverSeq;
+      return _json({'ok': true, 'deduped': true, 'seq': existingSeq});
+    }
+    return _json({'ok': true, 'deduped': false, 'seq': serverSeq, 'clientSeq': seq});
+  }
+
+  Future<Response> _getPokerActions(Request request, String sessionId) async {
+    final userId = _userId(request);
+    if (userId == null) return _json({'error': '未登入'}, status: 401);
+    final rows = db.select(
+      'SELECT owner_id FROM game_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (rows.isEmpty) {
+      return _json({'error': 'not found', 'code': 'NOT_FOUND'}, status: 404);
+    }
+    final ownerId = rows.first['owner_id'] as String;
+    final member = db.select(
+      'SELECT 1 FROM session_members WHERE session_id = ? AND user_id = ?',
+      [sessionId, userId],
+    );
+    if (member.isEmpty && ownerId != userId) {
+      return _json({'error': 'not a member', 'code': 'FORBIDDEN'}, status: 403);
+    }
+    final after = int.tryParse(request.url.queryParameters['after'] ?? '') ?? 0;
+    final actions = db.select(
+      'SELECT seq, client_id, user_id, player_id, action_json, created_at '
+      'FROM poker_actions WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
+      [sessionId, after],
+    );
+    final latest = db.select(
+      'SELECT COALESCE(MAX(seq), 0) AS m FROM poker_actions WHERE session_id = ?',
+      [sessionId],
+    );
+    return _json({
+      'latestSeq': (latest.first['m'] as num?)?.toInt() ?? 0,
+      'actions': [
+        for (final a in actions)
+          {
+            'seq': a['seq'],
+            'clientId': a['client_id'],
+            'userId': a['user_id'],
+            'playerId': a['player_id'],
+            'action': jsonDecode(a['action_json'] as String),
+            'createdAt': a['created_at'],
+          },
+      ],
+    });
+  }
+
+  bool _pokerIsChipsMode(String? payload) {
+    if (payload == null || payload.isEmpty) return false;
+    try {
+      final j = jsonDecode(payload) as Map<String, dynamic>;
+      final game = j['game'];
+      Map<String, dynamic>? rules;
+      if (game is Map && game['rules'] is Map) {
+        rules = Map<String, dynamic>.from(game['rules'] as Map);
+      } else if (j['rules'] is Map) {
+        rules = Map<String, dynamic>.from(j['rules'] as Map);
+      }
+      if (rules == null) return false;
+      final poker = rules['poker'];
+      if (poker is! Map) return false;
+      final mode = (poker['mode'] ?? poker['track'])?.toString() ?? '';
+      // 預設／缺省當 chips（同 FE PokerConfig）
+      return mode != 'no_chips' && mode != 'hands' && mode != 'noChips';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 座位 id 順序（game.players 優先，否則 upload players.key）。
+  List<String> _pokerSeatIds(String? payload) {
+    if (payload == null || payload.isEmpty) return const [];
+    try {
+      final j = jsonDecode(payload) as Map<String, dynamic>;
+      final game = j['game'];
+      if (game is Map) {
+        final gps = game['players'];
+        if (gps is List && gps.isNotEmpty) {
+          final ids = <String>[];
+          for (final p in gps) {
+            if (p is! Map) continue;
+            final id = (p['id'] ?? p['playerId'] ?? p['key'])?.toString();
+            if (id != null && id.isNotEmpty) ids.add(id);
+          }
+          if (ids.isNotEmpty) return ids;
+        }
+      }
+      final players = j['players'];
+      if (players is List) {
+        return [
+          for (final p in players)
+            if (p is Map)
+              ((p['key'] ?? p['id'] ?? p['playerId'])?.toString() ?? '')
+        ].where((e) => e.isNotEmpty).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// 由 action log 重構而家街注行動者；無進行中一手 → null。
+  /// 對齊 FE：start_hand 後 UTG（BB／最後 straddle 下一位）；toAct 空則過街重開。
+  String? _pokerExpectedStreetActor({
+    required String sessionId,
+    required String? payload,
+  }) {
+    final seats = _pokerSeatIds(payload);
+    if (seats.length < 2) return null;
+    final n = seats.length;
+    final rows = db.select(
+      'SELECT player_id, action_json FROM poker_actions '
+      'WHERE session_id = ? ORDER BY seq ASC, created_at ASC',
+      [sessionId],
+    );
+    var hand = false;
+    var button = 0;
+    final folded = <String>{};
+    var toAct = <String>{};
+    var acting = 0;
+
+    int nextActive(int from) {
+      for (var i = 1; i <= n; i++) {
+        final idx = (from + i) % n;
+        final id = seats[idx];
+        if (folded.contains(id)) continue;
+        return idx;
+      }
+      return from % n;
+    }
+
+    void openStreetFromButton() {
+      toAct = {
+        for (final id in seats)
+          if (!folded.contains(id)) id,
+      };
+      acting = nextActive(button);
+      // 確保 acting 喺 toAct
+      var guard = 0;
+      while (toAct.isNotEmpty &&
+          !toAct.contains(seats[acting]) &&
+          guard++ <= n) {
+        acting = nextActive(acting);
+      }
+    }
+
+    void afterStreetAction(String pid, {required bool isRaise}) {
+      toAct.remove(pid);
+      if (isRaise) {
+        toAct = {
+          for (final id in seats)
+            if (!folded.contains(id) && id != pid) id,
+        };
+      }
+      if (toAct.isEmpty) {
+        openStreetFromButton();
+        return;
+      }
+      acting = nextActive(acting);
+      var guard = 0;
+      while (!toAct.contains(seats[acting]) && guard++ <= n) {
+        acting = nextActive(acting);
+      }
+    }
+
+    for (final r in rows) {
+      Map<String, dynamic> a;
+      try {
+        a = jsonDecode(r['action_json'] as String) as Map<String, dynamic>;
+      } catch (_) {
+        continue;
+      }
+      final t = (a['type'] as String?) ?? '';
+      final pid = (a['player_id'] ?? a['playerId'] ?? r['player_id'])
+              ?.toString() ??
+          '';
+      if (t == 'end_hand' || t == 'settle' || t == 'pick_winners' || t == 'set_winners') {
+        hand = false;
+        folded.clear();
+        toAct.clear();
+        continue;
+      }
+      if (t == 'start_hand' || t == 'set_button') {
+        hand = true;
+        folded.clear();
+        button = (a['button_index'] as num?)?.toInt() ??
+            (a['buttonIndex'] as num?)?.toInt() ??
+            0;
+        if (button < 0 || button >= n) button = 0;
+        final sb = nextActive(button);
+        final bb = nextActive(sb);
+        var last = bb;
+        final straddles = a['straddle_seats'] ?? a['straddleSeats'];
+        if (straddles is List) {
+          for (final s in straddles) {
+            final idx = (s as num?)?.toInt();
+            if (idx != null && idx >= 0 && idx < n) last = idx;
+          }
+        }
+        toAct = {for (final id in seats) id};
+        acting = nextActive(last);
+        continue;
+      }
+      if (!hand) continue;
+      if (t == 'fold') {
+        if (pid.isEmpty) continue;
+        folded.add(pid);
+        afterStreetAction(pid, isRaise: false);
+      } else if (t == 'check' || t == 'call' || t == 'check_or_call') {
+        if (pid.isEmpty) continue;
+        afterStreetAction(pid, isRaise: false);
+      } else if (t == 'raise_to' || t == 'raise' || t == 'bet') {
+        if (pid.isEmpty) continue;
+        afterStreetAction(pid, isRaise: true);
+      }
+    }
+    if (!hand || toAct.isEmpty) return null;
+    return seats[acting];
+  }
+
+    /// 用本場已存 actions 重構 currentBet；raise_to < 2×currentBet（非 all-in）→ 非法。
+  String? _pokerIllegalRaise({
+    required String sessionId,
+    required Map<String, dynamic> action,
+  }) {
+    final raiseTo = (action['raise_to'] as num?)?.toInt() ??
+        (action['raiseTo'] as num?)?.toInt() ??
+        (action['amount'] as num?)?.toInt();
+    if (raiseTo == null || raiseTo <= 0) {
+      return 'raise_to required';
+    }
+    final allIn = action['all_in'] == true || action['allIn'] == true;
+    var currentBet = (action['current_bet_before'] as num?)?.toInt();
+    var lastRaise = 0;
+    if (currentBet == null) {
+      currentBet = 0;
+      final rows = db.select(
+        'SELECT action_json FROM poker_actions '
+        'WHERE session_id = ? ORDER BY seq ASC, created_at ASC',
+        [sessionId],
+      );
+      for (final r in rows) {
+        Map<String, dynamic> a;
+        try {
+          a = jsonDecode(r['action_json'] as String) as Map<String, dynamic>;
+        } catch (_) {
+          continue;
+        }
+        final t = (a['type'] as String?) ?? '';
+        if (t == 'start_hand') {
+          currentBet = (a['current_bet'] as num?)?.toInt() ??
+              (a['big_blind'] as num?)?.toInt() ??
+              currentBet;
+          final amounts = a['straddle_amounts'];
+          if (amounts is List && amounts.isNotEmpty) {
+            final last = (amounts.last as num?)?.toInt();
+            if (last != null) currentBet = last;
+          }
+          lastRaise = currentBet ?? 0;
+        } else if (t == 'raise_to' || t == 'raise' || t == 'bet') {
+          final to = (a['raise_to'] as num?)?.toInt() ??
+              (a['raiseTo'] as num?)?.toInt() ??
+              (a['amount'] as num?)?.toInt();
+          if (to != null && to > (currentBet ?? 0)) {
+            lastRaise = to - (currentBet ?? 0);
+            currentBet = to;
+          }
+        }
+      }
+    }
+    final bet = currentBet ?? 0;
+    if (raiseTo <= bet) {
+      return 'raise 要高過而家注碼';
+    }
+    if (allIn) return null;
+    final minTo = bet <= 0
+        ? 1
+        : (() {
+            final byDouble = bet * 2;
+            final byInc = bet + (lastRaise > 0 ? lastRaise : bet);
+            return byInc > byDouble ? byInc : byDouble;
+          })();
+    final clientMin = (action['min_raise_to'] as num?)?.toInt();
+    final floor = clientMin != null && clientMin > minTo ? clientMin : minTo;
+    final dual = bet > 0 ? bet * 2 : floor;
+    final need = dual > floor ? dual : floor;
+    if (raiseTo < need) {
+      return '加注至少至 $need（上個注碼兩倍）';
+    }
+    return null;
+  }
+
+  bool _pokerPlayerOwnedBy(String? payload, String userId, String playerId) {
+    if (payload == null || payload.isEmpty) return false;
+    try {
+      final j = jsonDecode(payload) as Map<String, dynamic>;
+      final game = j['game'] is Map
+          ? Map<String, dynamic>.from(j['game'] as Map)
+          : null;
+      // encodeSession 座位用 id；uploadPayload 清單用 key + userId。
+      final lists = <List<dynamic>>[
+        if (game != null) (game['players'] as List? ?? const []),
+        (j['players'] as List? ?? const []),
+      ];
+      for (final players in lists) {
+        for (final p in players) {
+          if (p is! Map) continue;
+          final id = (p['id'] ?? p['playerId'] ?? p['key'])?.toString();
+          if (id != playerId) continue;
+          final acc = (p['accountId'] ??
+                  p['account_id'] ??
+                  p['userId'] ??
+                  p['user_id'])
+              ?.toString();
+          if (acc == userId) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// DELETE /sessions/<id>：枱主刪除牌局（放返座位）；參與者冇權。
   Future<Response> _deleteSession(Request request, String sessionId) async {
     final id = _userId(request);
@@ -1273,6 +1941,7 @@ VALUES (?, ?, 'accepted', ?)
       liveSeats.release(sessionId);
       db.execute(
           'DELETE FROM session_members WHERE session_id = ?', [sessionId]);
+      db.execute('DELETE FROM poker_actions WHERE session_id = ?', [sessionId]);
       db.execute('DELETE FROM game_sessions WHERE id = ?', [sessionId]);
       db.execute('COMMIT');
     } catch (_) {
@@ -1309,6 +1978,7 @@ VALUES (?, ?, 'accepted', ?)
           'ownerId': r['owner_id'],
           'ownerName': r['owner_name'],
           'updatedAt': r['updated_at'],
+          if (r['join_code'] != null) 'joinCode': r['join_code'],
         },
       });
     }
@@ -1368,6 +2038,35 @@ VALUES (?, ?, 'accepted', ?)
       'ownerId': r['owner_id'],
       'ownerName': r['owner_name'],
       'updatedAt': r['updated_at'],
+      if (r['join_code'] != null) 'joinCode': r['join_code'],
+    });
+  }
+
+
+  /// 任何人登入都可睇嘅雀魂風戰績（已找數場）；唔使係好友。
+  Future<Response> _userPlayStyle(Request request, String otherId) async {
+    final id = _userId(request);
+    if (id == null) return _json({'error': '未登入'}, status: 401);
+    final users = db.select(
+      'SELECT id, username, display_name, avatar_version FROM users WHERE id = ?',
+      [otherId],
+    );
+    if (users.isEmpty) {
+      return _json({'error': '搵唔到', 'code': 'NOT_FOUND'}, status: 404);
+    }
+    final u = users.first;
+    final sessions = _sessionsFor(otherId, mode: _modeParam(request));
+    return _json({
+      'user': {
+        'id': u['id'],
+        'username': u['username'],
+        'displayName': u['display_name'],
+        'avatarVersion': u['avatar_version'],
+      },
+      'relation': otherId == id ? 'friend' : _relation(id, otherId),
+      'sessions': sessions,
+      // 新→舊最多 5；客戶端折線圖用，唔使自己由 sessions 再推一次。
+      'recentPlacements': recentPlacementsForUser(otherId, sessions),
     });
   }
 
@@ -1392,6 +2091,33 @@ VALUES (?, ?, 'accepted', ?)
   }
 }
 
+
+/// 由 session 清單計最近名次（新→舊，最多 5；1=一位）。sessions 已按時間新→舊。
+List<int> recentPlacementsForUser(
+  String userId,
+  List<Map<String, dynamic>> sessions,
+) {
+  final out = <int>[];
+  for (final s in sessions) {
+    if (s['live'] == true) continue;
+    final players = s['players'];
+    if (players is! List) continue;
+    final nets = <String, int>{};
+    for (final raw in players) {
+      if (raw is! Map) continue;
+      final uid = raw['userId'] as String?;
+      if (uid == null) continue;
+      nets[uid] = (raw['net'] as num? ?? 0).toInt();
+    }
+    final mine = nets[userId];
+    if (mine == null) continue;
+    final better = nets.values.where((n) => n > mine).length;
+    out.add(better + 1);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 void attachSignal(HttpServer server) {
   ProcessSignal.sigint.watch().listen((_) async {
     await server.close(force: true);
@@ -1403,6 +2129,7 @@ class SessionUpload {
   SessionUpload.error(this.error)
       : title = '',
         groupName = null,
+        groupId = null,
         startedAt = 0,
         settledAt = null,
         userIds = const {},
@@ -1412,6 +2139,7 @@ class SessionUpload {
   SessionUpload({
     required this.title,
     required this.groupName,
+    this.groupId,
     required this.startedAt,
     required this.settledAt,
     required this.userIds,
@@ -1422,6 +2150,9 @@ class SessionUpload {
   final String? error;
   final String title;
   final String? groupName;
+
+  /// 圈子 id（guild 統計用）；舊客戶端可能冇。
+  final String? groupId;
   final int startedAt;
   final int? settledAt;
   final Set<String> userIds;
@@ -1444,6 +2175,26 @@ class SessionUpload {
 /// 進行中牌局幾耐冇更新就當冇人記緊（唔再俾參與者睇）。
 const liveSessionMaxAge = Duration(hours: 12);
 
+/// 房間碼字元（避混淆 O/0/I/1）。
+const _joinCodeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+String _allocateJoinCode(Database db) {
+  final rnd = Random.secure();
+  for (var attempt = 0; attempt < 32; attempt++) {
+    final code = String.fromCharCodes([
+      for (var i = 0; i < 6; i++)
+        _joinCodeAlphabet.codeUnitAt(rnd.nextInt(_joinCodeAlphabet.length)),
+    ]);
+    final hit = db.select(
+      'SELECT 1 FROM game_sessions WHERE join_code = ?',
+      [code],
+    );
+    if (hit.isEmpty) return code;
+  }
+  throw StateError('產生房間碼失敗');
+}
+
+
 /// 一場最多幾多鋪（逐鋪資料）。
 const maxHandsPerGame = 1000;
 
@@ -1451,11 +2202,12 @@ const maxHandsPerGame = 1000;
 const maxCountPerGame = 10000;
 
 /// App 嘅玩法（同 scoring 套件 `GameMode.name` 一致）。
-const gameModes = {'hongKong', 'paoma'};
+const gameModes = {'hongKong', 'paoma', 'poker'};
 
 SessionUpload parseSessionUpload(Map<String, dynamic> body) {
   final rawTitle = body['title'];
   final rawGroup = body['groupName'];
+  final rawGroupId = body['groupId'];
   final startedAt = body['startedAt'];
   final settledAt = body['settledAt'];
   final players = body['players'];
@@ -1465,6 +2217,13 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
       rawTitle is String && rawTitle.trim().isNotEmpty ? rawTitle.trim() : '牌局';
   final groupName =
       rawGroup is String && rawGroup.trim().isNotEmpty ? rawGroup.trim() : null;
+  String? groupId;
+  if (rawGroupId is String && rawGroupId.trim().isNotEmpty) {
+    groupId = rawGroupId.trim();
+    if (!Api._idPattern.hasMatch(groupId)) {
+      return SessionUpload.error('圈子 id 無效');
+    }
+  }
   if (title.length > 80 || (groupName?.length ?? 0) > 80) {
     return SessionUpload.error('名稱太長');
   }
@@ -1481,7 +2240,13 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
   if (swaps is! List || swaps.length > 8) {
     return SessionUpload.error('換人格式唔啱');
   }
-  if (players.length > 4 + swaps.length) {
+  final mode = body['mode'];
+  // 德州開枱 2～9 座，唔使靠 swaps 湊人數；麻雀仍係 4 + 換人。
+  if (mode == 'poker') {
+    if (players.length > 9 + swaps.length) {
+      return SessionUpload.error('德州玩家數目唔啱（最多 9 座）');
+    }
+  } else if (players.length > 4 + swaps.length) {
     return SessionUpload.error('玩家數目同換人紀錄唔夾');
   }
   final keys = <String>{};
@@ -1526,7 +2291,6 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
       ...counts,
     });
   }
-  if (sum != 0) return SessionUpload.error('各人淨額加埋要等於 0');
   final cleanTransfers = <Map<String, dynamic>>[];
   for (final t in transfers) {
     if (t is! Map<String, dynamic>) return SessionUpload.error('轉帳格式唔啱');
@@ -1597,9 +2361,43 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
     }
     game = rawGame;
   }
+
+  // G-P1-03 Jackpot：跑馬／德州拒 jackpotEnabled；零和 = nets + pool
+  final modeStr = gameModes.contains(body['mode'])
+      ? body['mode'] as String
+      : (game != null &&
+              game['rules'] is Map &&
+              (game['rules'] as Map)['mode'] is String
+          ? (game['rules'] as Map)['mode'] as String
+          : null);
+  final rulesMap = game != null && game['rules'] is Map
+      ? Map<String, dynamic>.from(game['rules'] as Map)
+      : null;
+  final jackpotModeErr = jackpotModeViolation(modeStr, rulesMap);
+  if (jackpotModeErr != null) {
+    return SessionUpload.error(jackpotModeErr);
+  }
+  int jackpotPool;
+  if (body.containsKey('jackpotPool')) {
+    final rawPool = body['jackpotPool'];
+    if (rawPool is! int || rawPool < 0) {
+      return SessionUpload.error('jackpotPool 要係 ≥0 整數');
+    }
+    jackpotPool = rawPool;
+  } else {
+    jackpotPool = deriveJackpotPoolFromGame(game);
+  }
+  if (sum + jackpotPool != 0) {
+    return SessionUpload.error('各人淨額加埋（含獎池）要等於 0');
+  }
+  if (settledAt != null && jackpotPool != 0) {
+    return SessionUpload.error('已找數場獎池必須結清為 0');
+  }
+
   return SessionUpload(
     title: title,
     groupName: groupName,
+    groupId: groupId,
     startedAt: startedAt,
     settledAt: settledAt as int?,
     userIds: userIds,
@@ -1607,6 +2405,7 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
     payload: {
       'title': title,
       'groupName': groupName,
+      if (groupId != null) 'groupId': groupId,
       'startedAt': startedAt,
       'settledAt': settledAt,
       if (body['live'] == true) 'live': true,
@@ -1615,8 +2414,86 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
       'transfers': cleanTransfers,
       if (cleanSwaps.isNotEmpty) 'swaps': cleanSwaps,
       if (game != null) 'game': game,
+      if (jackpotPool != 0) 'jackpotPool': jackpotPool,
     },
   );
+}
+
+
+/// G-P1-03：由 game codec 推獎池餘額（最後一鋪 jp − 其後 jackpotRefund）。
+int deriveJackpotPoolFromGame(Map<String, dynamic>? game) {
+  if (game == null) return 0;
+  final hands = game['hands'];
+  if (hands is! List || hands.isEmpty) return 0;
+  final last = hands.last;
+  if (last is! Map) return 0;
+  var pool = (last['jp'] as num?)?.toInt() ??
+      (last['jackpotPoolAfter'] as num?)?.toInt() ??
+      0;
+  final extras = game['extras'];
+  if (extras is List) {
+    final afterHand = hands.length;
+    for (final e in extras) {
+      if (e is! Map) continue;
+      if (e['kind'] != 'jackpotRefund') continue;
+      if ((e['afterHand'] as num?)?.toInt() != afterHand) continue;
+      final deltas = e['deltas'];
+      if (deltas is! List) continue;
+      for (final d in deltas) {
+        if (d is Map) {
+          pool -= (d['amount'] as num?)?.toInt() ?? 0;
+        }
+      }
+    }
+  }
+  return pool < 0 ? 0 : pool;
+}
+
+int gameHandsCount(Object? game) {
+  if (game is! Map) return 0;
+  final hands = game['hands'];
+  if (hands is! List) return 0;
+  return hands.length;
+}
+
+/// 比較 Jackpot 開枱欄（缺＝關）。
+Map<String, Object?> jackpotRulesSnapshot(Map<String, dynamic> payload) {
+  final game = payload['game'];
+  Map<String, dynamic>? rules;
+  if (game is Map && game['rules'] is Map) {
+    rules = Map<String, dynamic>.from(game['rules'] as Map);
+  }
+  final enabled = rules?['jackpotEnabled'] == true;
+  final ante = rules?['jackpotAntePerHand'];
+  return {
+    'enabled': enabled,
+    'ante': ante is num ? ante.toInt() : ante,
+  };
+}
+
+/// 已有 ≥1 鋪後改 jackpot* → 錯誤字；否則 null。
+String? jackpotRulesMidSessionChange(
+  Map<String, dynamic> oldPayload,
+  Map<String, dynamic> newPayload,
+) {
+  if (gameHandsCount(oldPayload['game']) < 1) return null;
+  final a = jackpotRulesSnapshot(oldPayload);
+  final b = jackpotRulesSnapshot(newPayload);
+  if (a['enabled'] != b['enabled'] || a['ante'] != b['ante']) {
+    return '牌局已開始，唔可以改 Jackpot 設定';
+  }
+  return null;
+}
+
+/// 跑馬／德州帶 jackpotEnabled → 錯誤字。
+String? jackpotModeViolation(String? mode, Map<String, dynamic>? rules) {
+  final enabled = rules?['jackpotEnabled'] == true;
+  if (!enabled) return null;
+  final m = mode ?? rules?['mode']?.toString();
+  if (m == 'paoma' || m == 'poker') {
+    return '跑馬／德州唔支援 Jackpot';
+  }
+  return null;
 }
 
 /// 你（[me]）同 [other] 喺共同牌局嘅總數；`net` 正數 = 佢俾咗你。

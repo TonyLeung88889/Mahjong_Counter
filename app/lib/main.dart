@@ -11,6 +11,9 @@ import 'billing/purchase_flow.dart';
 import 'data/app_database.dart';
 import 'data/game_repository.dart';
 import 'net/api_client.dart';
+import 'push/push_router.dart';
+import 'push/push_scope.dart';
+import 'push/push_service.dart';
 import 'screens/home_screen.dart';
 import 'screens/paywall_screen.dart';
 import 'screens/web_gate.dart';
@@ -85,6 +88,8 @@ class AppRootState extends State<AppRoot> {
   SyncController? sync;
   EntitlementService? entitlements;
   PurchaseFlow? purchases;
+  PushService? push;
+  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   (Object, StackTrace?)? error;
 
   @override
@@ -100,6 +105,7 @@ class AppRootState extends State<AppRoot> {
     sync?.dispose();
     purchases?.dispose();
     entitlements?.dispose();
+    push?.dispose();
     super.dispose();
   }
 
@@ -135,6 +141,15 @@ class AppRootState extends State<AppRoot> {
     } catch (_) {}
     if (!mounted) return;
     final sc = SyncController(r, a, entitlements: ent);
+    // G-P1-04：token 註冊／深鏈（唔阻塞開機；未登入唔會註冊）
+    final push = PushService(
+      a,
+      onOpen: (route) {
+        final ctx = navigatorKey.currentContext;
+        if (ctx == null) return;
+        openPushRoute(ctx, route: route, api: a, repo: r);
+      },
+    );
     // 登入／換帳號（例如網頁版登入頁）：即刻再問 Premium，再開同步／即時牌局。
     a.authChanges.addListener(() {
       if (a.me == null) return;
@@ -154,10 +169,13 @@ class AppRootState extends State<AppRoot> {
       sync = sc;
       entitlements = ent;
       purchases = flow;
+      this.push = push;
     });
-    // 第一格畫面之後先連網：確認登入、Premium、同步。完全唔阻住記分。
+    a.pendingPushToken = push.tokens.read;
+    // 第一格畫面之後先連網：確認登入、Premium、同步、推播 token。完全唔阻住記分。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_online(a, sc, ent));
+      unawaited(push.start());
     });
   }
 
@@ -186,6 +204,8 @@ class AppRootState extends State<AppRoot> {
         sync: sc,
         entitlements: entitlements,
         purchases: purchases,
+        push: push,
+        navigatorKey: navigatorKey,
       );
       // 網頁版一定要登入（冇離線／訪客模式）；手機 App 照舊唔使登入都記得分
       return widget.requireLogin
@@ -272,6 +292,8 @@ class MahjongApp extends StatelessWidget {
     this.sync,
     this.entitlements,
     this.purchases,
+    this.push,
+    this.navigatorKey,
   });
 
   final GameRepository repo;
@@ -279,6 +301,8 @@ class MahjongApp extends StatelessWidget {
   final SyncController? sync;
   final EntitlementService? entitlements;
   final PurchaseFlow? purchases;
+  final PushService? push;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
   Widget build(BuildContext context) {
@@ -286,9 +310,16 @@ class MahjongApp extends StatelessWidget {
       title: '麻雀發燒友',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
-      home: HomeScreen(repo: repo, api: api),
+      navigatorKey: navigatorKey,
+      home: PushEntry(
+        push: push,
+        repo: repo,
+        api: api,
+        child: HomeScreen(repo: repo, api: api),
+      ),
     );
     Widget root = app;
+    if (push case final ps?) root = PushScope(service: ps, child: root);
     if (sync case final sc?) root = SyncScope(controller: sc, child: root);
     if (purchases case final p?) root = PurchaseScope(flow: p, child: root);
     if (entitlements case final e?) {
@@ -310,4 +341,59 @@ class GameScope extends InheritedNotifier<GameController> {
     assert(scope != null, 'GameScope not found');
     return scope!.notifier!;
   }
+}
+
+/// 冷啟動／resume tap：MahjongApp 起好先食 pending deep link。
+class PushEntry extends StatefulWidget {
+  const PushEntry({
+    super.key,
+    required this.child,
+    required this.repo,
+    required this.api,
+    this.push,
+  });
+  final Widget child;
+  final GameRepository repo;
+  final ApiClient api;
+  final PushService? push;
+
+  @override
+  State<PushEntry> createState() => _PushEntryState();
+}
+
+class _PushEntryState extends State<PushEntry> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final push = widget.push;
+      if (push == null || !mounted) return;
+      final e = push.consumePendingOpen();
+      if (e != null) {
+        openPushRoute(
+          context,
+          route: e.route,
+          api: widget.api,
+          repo: widget.repo,
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.push?.syncOptOutFromSystem();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

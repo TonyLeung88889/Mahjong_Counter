@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scoring/scoring.dart';
@@ -16,10 +17,12 @@ import '../widgets/avatar.dart';
 import '../widgets/player_picker.dart';
 import '../widgets/premium_lock.dart';
 import '../billing/entitlement_service.dart';
-import 'add_friend_screen.dart';
+import 'friends_screen.dart';
 import 'login_screen.dart';
+import 'poker_table_screen.dart';
 import 'table_screen.dart';
 import '../widgets/busy_button.dart';
+import '../widgets/rules_preset_picker.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({
@@ -44,22 +47,37 @@ class SetupScreen extends StatefulWidget {
 class _SetupScreenState extends State<SetupScreen> {
   final _names = [
     TextEditingController(text: '你'),
-    TextEditingController(text: '阿明'),
-    TextEditingController(text: '阿強'),
-    TextEditingController(text: '阿美'),
+    TextEditingController(),
+    TextEditingController(),
+    TextEditingController(),
   ];
   final _title = TextEditingController(text: '今晚牌局');
   final _capMoney = TextEditingController(text: '128');
   final _newGroup = TextEditingController();
   ChongMode _chong = ChongMode.full;
   late GameMode _mode = widget.initialMode;
+  PokerMode _pokerMode = PokerMode.chips;
+  final _pokerChips = TextEditingController(text: '1000');
+  final _pokerMoney = TextEditingController(text: '100');
+  final _pokerSb = TextEditingController(text: '1');
+  final _pokerBb = TextEditingController(text: '2');
+  final _pokerAnte = TextEditingController(text: '0');
+  bool _pokerStraddle = true;
+  bool _pokerRebuy = true;
+  int _pokerSeatCount = 4;
+  // poker seats beyond 4
+  final _extraPokerNameCtrls = <TextEditingController>[];
+  final _extraPokerPicked = <Candidate?>[];
   PaomaRules _paoma = PaomaRules.defaults;
-  double _selfDraw = defaultSelfDrawMultiplier;
+
+  /// 港麻自摸固定 1.5 倍（開枱唔再揀）。
+  static const double _selfDraw = defaultSelfDrawMultiplier;
 
   /// 港麻炸糊包自摸（預設唔包）。
   bool _falseHuBao = false;
-  bool _selfDrawCustom = false;
-  final _selfDrawCtl = TextEditingController();
+
+  /// G-P1-03：清章 Jackpot 獎池（預設關）。
+  bool _jackpotEnabled = false;
   int _minFaan = 0;
   int _capFaan = 10;
 
@@ -68,6 +86,8 @@ class _SetupScreenState extends State<SetupScreen> {
   String? _capFaanError;
 
   List<SavedGroup> _groups = [];
+  List<SavedRulesPreset> _presets = [];
+  List<Map<String, dynamic>> _guildPresets = [];
   String? _groupId;
   List<Candidate> _candidates = [];
   RosterData? _roster;
@@ -78,6 +98,8 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 每個位揀咗邊個（null = 自己打名／新玩家）。
   final List<Candidate?> _picked = List.filled(4, null);
   bool _loading = true;
+
+  /// G-P1-05：進階區預設摺疊（ExpansionTile initiallyExpanded: false）。
   late final CandidateLoader _loader = CandidateLoader(widget.repo, widget.api);
 
   @override
@@ -88,12 +110,14 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<void> _load() async {
     final groups = await widget.repo.allGroups();
+    final presets = await widget.repo.listRulesPresets();
     final roster = await _loader.loadAll();
     final candidates = roster.candidates;
     final meId = await widget.repo.mePlayerId();
     if (!mounted) return;
     setState(() {
       _groups = groups;
+      _presets = presets;
       _roster = roster;
       _candidates = candidates;
       _loading = false;
@@ -107,6 +131,7 @@ class _SetupScreenState extends State<SetupScreen> {
     // initialMode 有指定（例如由「開跑馬仔」入嚟）就唔好蓋過。
     if (widget.initialMode == GameMode.hongKong) {
       await _loadGroupDefaults(_groupId);
+      await _loadGuildPresets(_groupId);
     }
     final avatars = await _loader.avatars(candidates);
     if (mounted) setState(() => _avatars = avatars);
@@ -117,38 +142,75 @@ class _SetupScreenState extends State<SetupScreen> {
     _names[seat].text = c.name;
   }
 
-  /// 撳 chip：「自己」只可以坐一個位，坐咗第二個位就同嗰個位對調。
+  /// 撳 chip：同一帳號／同一人只可以坐一個位；已坐就同嗰個位對調。
   void _pick(int seat, Candidate c) {
-    if (c.self) {
-      final from = _picked.indexWhere((p) => p != null && p.sameAs(c));
-      if (from >= 0 && from != seat) {
-        final movedName = _names[seat].text;
-        _picked[from] = _picked[seat];
-        _names[from].text = movedName;
-      }
+    _ensurePokerSeats();
+    final seatCount = _mode == GameMode.poker ? _pokerSeatCount : 4;
+    // 搵已坐嘅同一人（帳號或本機玩家），對調而唔係重複入。
+    for (var from = 0; from < seatCount; from++) {
+      if (from == seat) continue;
+      final existing = _pickAt(from);
+      if (existing == null || !existing.sameAs(c)) continue;
+      final moved = _pickAt(seat);
+      final movedName = _nameAt(seat);
+      _setPickAt(from, moved, movedName);
+      break;
     }
-    _fill(seat, c);
+    _setPickAt(seat, c, c.name);
+  }
+
+  Candidate? _pickAt(int i) {
+    if (i < 4) return _picked[i];
+    final j = i - 4;
+    if (j < 0 || j >= _extraPokerPicked.length) return null;
+    return _extraPokerPicked[j];
+  }
+
+  String _nameAt(int i) {
+    if (i < 4) return _names[i].text;
+    final j = i - 4;
+    if (j < 0 || j >= _extraPokerNameCtrls.length) return '';
+    return _extraPokerNameCtrls[j].text;
+  }
+
+  void _setPickAt(int i, Candidate? c, String name) {
+    if (i < 4) {
+      _picked[i] = c;
+      _names[i].text = name;
+      return;
+    }
+    _ensurePokerSeats();
+    final j = i - 4;
+    if (j < 0 || j >= _extraPokerPicked.length) return;
+    _extraPokerPicked[j] = c;
+    _extraPokerNameCtrls[j].text = name;
   }
 
   /// [seat] 位嘅候選排序：其他已填嘅位當「已坐」（用嚟計同圈同剔走），
-  /// 揀咗圈子就以圈子為準。
+  /// 揀咗圈子就以圈子為準。德州 2～9 座一齊計，唔可以同一帳號坐兩位。
   List<CandidateSection> _sectionsFor(int seat) {
     final roster = _roster;
     if (roster == null) return const [];
+    _ensurePokerSeats();
+    final seatCount = _mode == GameMode.poker ? _pokerSeatCount : 4;
     final others = <Candidate>[];
-    for (var j = 0; j < _names.length; j++) {
-      if (j == seat || _names[j].text.trim().isEmpty) continue;
+    for (var j = 0; j < seatCount; j++) {
+      if (j == seat) continue;
+      final name = _nameAt(j).trim();
+      if (name.isEmpty) continue;
       // 打咗新名（唔係舊玩家）：當一個冇分類嘅人。
       others.add(
-        _matchFor(j) ??
-            Candidate(playerId: 'typed:$j', name: _names[j].text.trim()),
+        _matchFor(j) ?? Candidate(playerId: 'typed:$j', name: name),
       );
     }
     final otherNames = {for (final c in others) c.name};
+    final otherKeys = {for (final c in others) c.key};
     return rankCandidates(
       candidates: [
         for (final c in roster.candidates)
-          if (c.self || !otherNames.contains(c.name)) c,
+          if (c.self ||
+              (!otherNames.contains(c.name) && !otherKeys.contains(c.key)))
+            c,
       ],
       seated: others,
       selfMovable: true,
@@ -161,11 +223,15 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
-  Candidate? _matchFor(int i) =>
-      _picked[i] ??
-      _candidates
-          .where((c) => c.playerId != null && c.name == _names[i].text.trim())
-          .firstOrNull;
+  Candidate? _matchFor(int i) {
+    final picked = _pickAt(i);
+    if (picked != null) return picked;
+    final name = _nameAt(i).trim();
+    if (name.isEmpty) return null;
+    return _candidates
+        .where((c) => c.playerId != null && c.name == name)
+        .firstOrNull;
+  }
 
   Uint8List? _avatarFor(int i) {
     final c = _matchFor(i);
@@ -174,6 +240,14 @@ class _SetupScreenState extends State<SetupScreen> {
 
   @override
   void dispose() {
+    _pokerChips.dispose();
+    _pokerMoney.dispose();
+    _pokerSb.dispose();
+    _pokerBb.dispose();
+    _pokerAnte.dispose();
+    for (final c in _extraPokerNameCtrls) {
+      c.dispose();
+    }
     for (final c in _names) {
       c.dispose();
     }
@@ -182,11 +256,10 @@ class _SetupScreenState extends State<SetupScreen> {
     _newGroup.dispose();
     _search.dispose();
     _capFaanCustom.dispose();
-    _selfDrawCtl.dispose();
     super.dispose();
   }
 
-  /// 加朋友頁（要登入 + 網上功能）；返嚟重新載入候選。
+  /// 去「好友」頁加朋友／睇推薦（唔喺開枱入面彈「你可能認識」）。
   Future<void> _openAddFriend() async {
     final api = widget.api;
     if (api == null) return;
@@ -203,7 +276,7 @@ class _SetupScreenState extends State<SetupScreen> {
       await openOnlineFeature(
         context,
         api: api,
-        builder: (_) => AddFriendScreen(api: api, repo: widget.repo),
+        builder: (_) => FriendsScreen(api: api, repo: widget.repo),
       );
     }
     if (mounted) await _load();
@@ -225,39 +298,70 @@ class _SetupScreenState extends State<SetupScreen> {
     return v < 1 ? 1 : v;
   }
 
-  RuleSet _buildRules() => _mode == GameMode.paoma
-      ? RuleSet(
-          name: '跑馬仔 ${_paoma.stakeLabel}',
-          mode: GameMode.paoma,
-          paoma: _paoma,
-        )
-      : RuleSet(
-          name: _chong == ChongMode.full ? '香港麻雀 · 全銃' : '香港麻雀 · 半銃',
-          chongMode: _chong,
-          selfDrawMultiplier: _selfDraw,
-          falseHuBao: _falseHuBao,
-          minFaan: _minFaan,
-          capFaan: _capFaan,
-          capMoney: _capMoneyValue,
-          // 記鋪最高只可以揀到封頂番，所以「高過封頂」嘅開關冇意義。
-          capEnabled: false,
-        );
+  RuleSet _buildRules() {
+    if (_mode == GameMode.poker) {
+      final chips = int.tryParse(_pokerChips.text.trim()) ?? 1000;
+      final money = int.tryParse(_pokerMoney.text.trim()) ?? 100;
+      final sb = int.tryParse(_pokerSb.text.trim()) ?? 1;
+      final bb = int.tryParse(_pokerBb.text.trim()) ?? 2;
+      final ante = int.tryParse(_pokerAnte.text.trim()) ?? 0;
+      return RuleSet(
+        name: '德州撲克',
+        mode: GameMode.poker,
+        poker: PokerRules(
+          mode: _pokerMode,
+          buyInChips: chips < 1 ? 1000 : chips,
+          buyInMoney: money < 1 ? 100 : money,
+          smallBlind: sb < 0 ? 0 : sb,
+          bigBlind: bb < 1 ? 1 : bb,
+          ante: ante < 0 ? 0 : ante,
+          straddleEnabled: _pokerStraddle,
+          allowRebuy: _pokerRebuy,
+        ),
+      );
+    }
+    if (_mode == GameMode.paoma) {
+      return RuleSet(
+        name: '跑馬仔 ${_paoma.stakeLabel}',
+        mode: GameMode.paoma,
+        paoma: _paoma,
+      );
+    }
+    // ADR-001 / FE-C4：清章新局自摸固定 1.5（currentZimoRuleVersion），開枱唔再揀。
+    return RuleSet(
+      name: _chong == ChongMode.full ? '香港麻雀 · 全銃' : '香港麻雀 · 半銃',
+      chongMode: _chong,
+      selfDrawMultiplier: defaultSelfDrawMultiplier,
+      zimoRuleVersion: currentZimoRuleVersion,
+      falseHuBao: _falseHuBao,
+      jackpotEnabled: _jackpotEnabled,
+      minFaan: _minFaan,
+      capFaan: _capFaan,
+      capMoney: _capMoneyValue,
+      // 記鋪最高只可以揀到封頂番，所以「高過封頂」嘅開關冇意義。
+      capEnabled: false,
+    );
+  }
 
   /// 套用上次喺呢個群組用開嘅注碼／規則。
   void _applyRules(RuleSet r) {
     _mode = r.mode;
-    if (r.isPaoma) {
-      _paoma = r.paoma;
+    if (r.isPoker) {
+      _pokerMode = r.poker.mode;
+      _pokerChips.text = '${r.poker.buyInChips}';
+      _pokerMoney.text = '${r.poker.buyInMoney}';
+      _pokerSb.text = '${r.poker.smallBlind}';
+      _pokerBb.text = '${r.poker.bigBlind}';
+      _pokerAnte.text = '${r.poker.ante}';
+      _pokerStraddle = r.poker.straddleEnabled;
+      _pokerRebuy = r.poker.allowRebuy;
+    } else if (r.isPaoma) {
+      // 只保留注碼同翻馬數；其餘跟固定預設（出銃／自摸俾大、每馬加一個大）。
+      _paoma = PaomaRules.forStake(r.paoma.stake, horses: r.paoma.horses);
     } else {
       _chong = r.chongMode;
       _falseHuBao = r.falseHuBao;
-      // 1.0.5 前嘅 1 倍係舊預設（唔係揀出嚟）：新牌局改用 1.5 倍。
-      _selfDraw = r.zimoRuleVersion < currentZimoRuleVersion &&
-              r.selfDrawMultiplier == 1
-          ? defaultSelfDrawMultiplier
-          : r.selfDrawMultiplier;
-      _selfDrawCustom = !selfDrawMultiplierPresets.contains(_selfDraw);
-      _selfDrawCtl.text = _selfDrawCustom ? fmtMultiplier(_selfDraw) : '';
+      _jackpotEnabled = r.jackpotEnabled;
       _minFaan = r.minFaan;
       _capFaan = r.capFaan;
       _capFaanCustom.text =
@@ -267,29 +371,220 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
+  Future<void> _saveCurrentAsPreset() async {
+    final name = await showSaveRulesPresetDialog(
+      context,
+      initialName: rulesPresetLabel(_buildRules()),
+    );
+    if (name == null || !mounted) return;
+    final saved =
+        await widget.repo.saveRulesPreset(name: name, rules: _buildRules());
+    setState(() {
+      _presets = [saved, ..._presets.where((p) => p.id != saved.id)];
+    });
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已儲存「$name」')));
+  }
+
+  /// 將而家規則加做所選圈子嘅「共享快捷」（其他成員開枱可揀；唔改預設玩法）。
+  Future<void> _addCurrentToGuild() async {
+    final gid = _groupId;
+    if (gid == null || widget.api == null || widget.api!.me == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請先揀一個圈子')),
+      );
+      return;
+    }
+    final gName =
+        _groups.where((g) => g.id == gid).map((g) => g.name).firstOrNull ??
+            '圈子';
+    final name = await showSaveRulesPresetDialog(
+      context,
+      initialName: rulesPresetLabel(_buildRules()),
+      title: '加入「$gName」共享快捷',
+      confirmLabel: '加入',
+    );
+    if (name == null || !mounted) return;
+    final id = widget.repo.newId();
+    try {
+      await widget.api!.putGroupPreset(
+        gid,
+        id,
+        name: name,
+        rulesJson: jsonEncode(_buildRules().toJson()),
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _loadGuildPresets(gid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已加入「$name」到$gName')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _managePreset(SavedRulesPreset p) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const Key('rules-preset-edit'),
+              leading: const Icon(Icons.tune),
+              title: const Text('改內容'),
+              subtitle: const Text('改規則後儲存'),
+              onTap: () => Navigator.pop(ctx, 'edit'),
+            ),
+            ListTile(
+              key: const Key('rules-preset-rename'),
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('改名'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              key: const Key('rules-preset-delete'),
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('刪除'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action == 'delete') {
+      await widget.repo.deleteRulesPreset(p.id);
+      setState(() => _presets = [
+            for (final x in _presets)
+              if (x.id != p.id) x
+          ]);
+      return;
+    }
+    if (action == 'rename') {
+      final name =
+          await showSaveRulesPresetDialog(context, initialName: p.name);
+      if (name == null || !mounted) return;
+      final saved = await widget.repo
+          .saveRulesPreset(id: p.id, name: name, rules: p.rules);
+      setState(() {
+        _presets = [
+          for (final x in _presets)
+            if (x.id == p.id) saved else x
+        ];
+      });
+      return;
+    }
+    if (action == 'edit') {
+      final (rules, _) = await showRulesPresetDialog(
+        context,
+        initial: p.rules,
+        title: '改「${p.name}」',
+        allowClear: false,
+        saveLabel: '儲存',
+      );
+      if (rules == null || !mounted) return;
+      final saved = await widget.repo
+          .saveRulesPreset(id: p.id, name: p.name, rules: rules);
+      setState(() {
+        _presets = [
+          for (final x in _presets)
+            if (x.id == p.id) saved else x
+        ];
+        _applyRules(rules);
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已儲存「${p.name}」：${rulesPresetLabel(rules)}')),
+      );
+    }
+  }
+
   Future<void> _loadGroupDefaults(String? groupId) async {
-    final r = await widget.repo.lastRulesFor(groupId);
+    final r = await widget.repo.defaultRulesFor(groupId);
     if (!mounted) return;
     setState(() {
       if (r != null) _applyRules(r);
     });
   }
 
-  Future<void> _go() async {
-    final names = [
-      for (var i = 0; i < _names.length; i++)
-        _names[i].text.trim().isEmpty ? '玩家${i + 1}' : _names[i].text.trim(),
-    ];
-    final paomaError = _mode == GameMode.paoma
-        ? _paoma.validate()
-        : (_capFaanError ?? _buildRules().validateHongKong());
-    if (paomaError != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(paomaError)));
+  Future<void> _loadGuildPresets(String? groupId) async {
+    if (groupId == null || widget.api == null || widget.api!.me == null) {
+      if (mounted) setState(() => _guildPresets = []);
       return;
     }
+    try {
+      final list = await widget.api!.listGroupPresets(groupId);
+      if (!mounted) return;
+      setState(() {
+        _guildPresets = [
+          for (final p in list)
+            if (p['deletedAt'] == null) p
+        ];
+      });
+    } on ApiException {
+      if (mounted) setState(() => _guildPresets = []);
+    }
+  }
+
+  void _ensurePokerSeats() {
+    final need = _pokerSeatCount - 4;
+    while (_extraPokerNameCtrls.length < need) {
+      final i = 4 + _extraPokerNameCtrls.length;
+      _extraPokerNameCtrls.add(TextEditingController(text: '玩家${i + 1}'));
+      _extraPokerPicked.add(null);
+    }
+    while (_extraPokerNameCtrls.length > need && need >= 0) {
+      _extraPokerNameCtrls.removeLast().dispose();
+      _extraPokerPicked.removeLast();
+    }
+  }
+
+  Future<void> _go() async {
+    _ensurePokerSeats();
+    final ctrls = _mode == GameMode.poker
+        ? [..._names, ..._extraPokerNameCtrls].take(_pokerSeatCount).toList()
+        : _names;
+    final picks = _mode == GameMode.poker
+        ? [..._picked, ..._extraPokerPicked].take(_pokerSeatCount).toList()
+        : _picked;
+    final names = [
+      for (var i = 0; i < ctrls.length; i++)
+        ctrls[i].text.trim().isEmpty ? '玩家${i + 1}' : ctrls[i].text.trim(),
+    ];
+    if (_mode == GameMode.poker) {
+      final chips = int.tryParse(_pokerChips.text.trim()) ?? 0;
+      final money = int.tryParse(_pokerMoney.text.trim()) ?? 0;
+      if (chips <= 0 || money <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('買入籌碼同金額要大於 0')),
+        );
+        return;
+      }
+      if (_pokerSeatCount < 2 || _pokerSeatCount > 9) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('德州要 2～9 人')),
+        );
+        return;
+      }
+    } else {
+      final paomaError = _mode == GameMode.paoma
+          ? _paoma.validate()
+          : (_capFaanError ?? _buildRules().validateHongKong());
+      if (paomaError != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(paomaError)));
+        return;
+      }
+    }
     final rules = _buildRules();
-    final dup = duplicateSeatError(_picked, names);
+    final dup = duplicateSeatError(picks, names);
     if (dup != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(dup)));
       return;
@@ -297,7 +592,7 @@ class _SetupScreenState extends State<SetupScreen> {
     // 冇撳 chip 但打咗一個舊玩家嘅名：沿用舊玩家。
     final chosen = [
       for (var i = 0; i < names.length; i++)
-        _picked[i] ??
+        picks[i] ??
             _candidates
                 .where((c) => c.playerId != null && c.name == names[i])
                 .firstOrNull,
@@ -330,17 +625,22 @@ class _SetupScreenState extends State<SetupScreen> {
       groupId: _groupId,
       rules: rules,
     );
-    // 下次喺同一個群組開枱就預設用返呢套注碼。
+    // 下次開枱／呢個圈子預設玩法跟住今次（圈子會上雲）。
     await widget.repo.saveLastRules(_groupId, rules);
+    if (_groupId != null) {
+      await widget.repo.setGroupDefaultRules(_groupId!, rules);
+    }
     if (!mounted) return;
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (_) => GameScope(
           controller: GameController(session, widget.repo, api: widget.api),
-          child: TableScreen(
-            onExit: widget.onStarted,
-            onDeleted: widget.onStarted,
-          ),
+          child: rules.isPoker
+              ? PokerTableScreen(onExit: widget.onStarted)
+              : TableScreen(
+                  onExit: widget.onStarted,
+                  onDeleted: widget.onStarted,
+                ),
         ),
       ),
     );
@@ -365,7 +665,7 @@ class _SetupScreenState extends State<SetupScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          Text('圈子（分開計帳）', style: Theme.of(context).textTheme.titleMedium),
+          Text('圈子', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           DropdownButtonFormField<String?>(
             isExpanded: true,
@@ -375,7 +675,7 @@ class _SetupScreenState extends State<SetupScreen> {
             items: [
               const DropdownMenuItem(
                   value: null,
-                  child: Text('唔入群／臨時局',
+                  child: Text('唔入群',
                       maxLines: 1, overflow: TextOverflow.ellipsis)),
               for (final g in _groups)
                 DropdownMenuItem(
@@ -386,23 +686,138 @@ class _SetupScreenState extends State<SetupScreen> {
             onChanged: (v) {
               setState(() => _groupId = v);
               _loadGroupDefaults(v);
+              _loadGuildPresets(v);
             },
           ),
-          Row(
+          ExpansionTile(
+            key: const Key('setup-guild-manage'),
+            initiallyExpanded: false,
+            maintainState: true,
+            title:
+                Text('管理圈子／快捷', style: Theme.of(context).textTheme.titleSmall),
+            subtitle: const Text('新增群組、儲存快捷（少用）'),
+            onExpansionChanged: (_) => setState(() {}),
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _newGroup,
-                  decoration: const InputDecoration(hintText: '新群組名稱'),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _newGroup,
+                      decoration: const InputDecoration(hintText: '新群組名稱'),
+                    ),
+                  ),
+                  TextButton(onPressed: _createGroup, child: const Text('新增')),
+                ],
               ),
-              TextButton(onPressed: _createGroup, child: const Text('新增')),
+              Row(
+                children: [
+                  if (_groupId != null &&
+                      widget.api != null &&
+                      widget.api!.me != null)
+                    TextButton.icon(
+                      key: const Key('guild-preset-add'),
+                      onPressed: _addCurrentToGuild,
+                      icon: const Icon(Icons.groups_outlined, size: 18),
+                      label: const Text('加入圈子'),
+                    ),
+                  TextButton(
+                    key: const Key('rules-preset-save'),
+                    onPressed: _saveCurrentAsPreset,
+                    child: const Text('儲存快捷'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('快捷玩法', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Wrap(
+            key: const Key('rules-presets'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in _presets)
+                GestureDetector(
+                  key: Key('rules-preset-${p.id}'),
+                  onLongPress: () => _managePreset(p),
+                  child: ActionChip(
+                    avatar: const Icon(Icons.star_outline, size: 16),
+                    label: Text(p.name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onPressed: () => setState(() => _applyRules(p.rules)),
+                  ),
+                ),
+              for (final g in _groups)
+                if (g.rulesJson != null && g.rulesJson!.isNotEmpty)
+                  ActionChip(
+                    avatar: const Icon(Icons.bookmark, size: 16),
+                    label: Text('${g.name}預設',
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onPressed: () async {
+                      final r = await widget.repo.defaultRulesFor(g.id);
+                      if (r == null || !mounted) return;
+                      setState(() {
+                        _groupId = g.id;
+                        _applyRules(r);
+                      });
+                      await _loadGuildPresets(g.id);
+                    },
+                  ),
+              for (final p in _guildPresets)
+                ActionChip(
+                  key: Key('guild-preset-${p['id']}'),
+                  avatar: const Icon(Icons.groups_outlined, size: 16),
+                  label: Text(p['name'] as String? ?? '',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onPressed: () {
+                    try {
+                      final raw = p['rulesJson'];
+                      final map = raw is String
+                          ? jsonDecode(raw) as Map<String, dynamic>
+                          : raw as Map<String, dynamic>;
+                      setState(() => _applyRules(RuleSet.fromJson(map)));
+                    } on Object {
+                      // ignore bad preset
+                    }
+                  },
+                ),
+              for (final p in builtInRulesPresets())
+                ActionChip(
+                  label: Text(p.label),
+                  onPressed: () => setState(() => _applyRules(p.rules)),
+                ),
             ],
           ),
           const SizedBox(height: 16),
           ..._stakeSection(context),
           const SizedBox(height: 20),
-          Text('四位玩家', style: Theme.of(context).textTheme.titleMedium),
+          Text(_mode == GameMode.poker ? '玩家（2～9）' : '四位玩家',
+              style: Theme.of(context).textTheme.titleMedium),
+          if (_mode == GameMode.poker)
+            Row(
+              children: [
+                IconButton(
+                  onPressed: _pokerSeatCount <= 2
+                      ? null
+                      : () => setState(() {
+                            _pokerSeatCount--;
+                            _ensurePokerSeats();
+                          }),
+                  icon: const Icon(Icons.remove_circle_outline),
+                ),
+                Text('$_pokerSeatCount 人'),
+                IconButton(
+                  onPressed: _pokerSeatCount >= 9
+                      ? null
+                      : () => setState(() {
+                            _pokerSeatCount++;
+                            _ensurePokerSeats();
+                          }),
+                  icon: const Icon(Icons.add_circle_outline),
+                ),
+              ],
+            ),
           const SizedBox(height: 6),
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -421,128 +836,128 @@ class _SetupScreenState extends State<SetupScreen> {
                   ),
           ),
           const SizedBox(height: 4),
-          for (var i = 0; i < 4; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    key: ValueKey('seat-$i'),
-                    controller: _names[i],
-                    onChanged: (v) => setState(() {
-                      // 自己改咗名就唔再連住之前揀嗰個人。
-                      if (_picked[i] != null && _picked[i]!.name != v.trim()) {
-                        _picked[i] = null;
-                      }
-                    }),
-                    decoration: InputDecoration(
-                      prefixIcon: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: PlayerAvatar(
-                          name: _names[i].text,
-                          bytes: _avatarFor(i),
-                          size: 34,
+          for (var i = 0;
+              i < (_mode == GameMode.poker ? _pokerSeatCount : 4);
+              i++)
+            Builder(builder: (context) {
+              final ctrl = i < 4 ? _names[i] : _extraPokerNameCtrls[i - 4];
+              final pick = i < 4
+                  ? _picked[i]
+                  : (_extraPokerPicked.length > i - 4
+                      ? _extraPokerPicked[i - 4]
+                      : null);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      key: ValueKey('seat-$i'),
+                      controller: ctrl,
+                      onChanged: (v) => setState(() {
+                        if (i < 4) {
+                          if (_picked[i] != null &&
+                              _picked[i]!.name != v.trim()) {
+                            _picked[i] = null;
+                          }
+                        } else if (_extraPokerPicked[i - 4] != null &&
+                            _extraPokerPicked[i - 4]!.name != v.trim()) {
+                          _extraPokerPicked[i - 4] = null;
+                        }
+                      }),
+                      decoration: InputDecoration(
+                        prefixIcon: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: PlayerAvatar(
+                            name: ctrl.text,
+                            bytes: i < 4 ? _avatarFor(i) : null,
+                            size: 34,
+                          ),
                         ),
+                        labelText: _mode == GameMode.poker
+                            ? '座位 ${i + 1}'
+                            : seatWind(i),
                       ),
-                      labelText: seatWind(i),
                     ),
-                  ),
-                  if (_candidates.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    RankedChipRow(
-                      sections: _sectionsFor(i),
-                      avatars: _avatars,
-                      selected: _picked[i],
-                      onPick: (c) => setState(() => _pick(i, c)),
-                    ),
+                    if (_candidates.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      RankedChipRow(
+                        sections: _sectionsFor(i),
+                        avatars: _avatars,
+                        selected: pick,
+                        onPick: (c) => setState(() => _pick(i, c)),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-          const SizedBox(height: 12),
-          Text('其他規則', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          if (_mode == GameMode.paoma)
-            _PaomaEditor(
-              rules: _paoma,
-              onChanged: (r) => setState(() => _paoma = r),
-            )
-          else ...[
-            SegmentedButton<ChongMode>(
-              segments: const [
-                ButtonSegment(value: ChongMode.full, label: Text('全銃')),
-                ButtonSegment(value: ChongMode.half, label: Text('半銃')),
-              ],
-              selected: {_chong},
-              onSelectionChanged: (s) => setState(() => _chong = s.first),
-            ),
-            const SizedBox(height: 12),
-            const Text('自摸每家俾'),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final m in selfDrawMultiplierPresets)
-                  ChoiceChip(
-                    key: ValueKey('zimo-x$m'),
-                    label: Text('${fmtMultiplier(m)} 倍'),
-                    selected: !_selfDrawCustom && _selfDraw == m,
-                    onSelected: (_) => setState(() {
-                      _selfDrawCustom = false;
-                      _selfDraw = m;
-                    }),
-                  ),
-                ChoiceChip(
-                  key: const ValueKey('zimo-custom'),
-                  label: const Text('自訂'),
-                  selected: _selfDrawCustom,
-                  onSelected: (_) => setState(() {
-                    _selfDrawCustom = true;
-                    _selfDrawCtl.text = fmtMultiplier(_selfDraw);
-                  }),
                 ),
-              ],
-            ),
-            if (_selfDrawCustom)
-              TextField(
-                key: const Key('zimo-custom-field'),
-                controller: _selfDrawCtl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: '倍數',
-                  errorText: _selfDraw < RuleSet.minSelfDrawMultiplier ||
-                          _selfDraw > RuleSet.maxSelfDrawMultiplier
-                      ? '1–5 倍'
-                      : null,
-                ),
-                onChanged: (v) => setState(() {
-                  final d = double.tryParse(v.trim());
-                  if (d != null) _selfDraw = d;
-                }),
-              ),
+              );
+            }),
+          if (_mode != GameMode.poker) ...[
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('三番起糊'),
-              value: _minFaan >= 3,
-              onChanged: (v) => setState(() => _minFaan = v ? 3 : 0),
+            ExpansionTile(
+              key: const Key('setup-advanced-rules'),
+              initiallyExpanded: false,
+              maintainState: true,
+              title:
+                  Text('進階規則', style: Theme.of(context).textTheme.titleMedium),
+              subtitle: Text(_mode == GameMode.paoma
+                  ? '跑馬進階／槓碼'
+                  : '全／半銃、起糊、炸糊包自摸、Jackpot'),
+              onExpansionChanged: (_) => setState(() {}),
+              children: [
+                if (_mode == GameMode.paoma)
+                  _PaomaEditor(
+                    rules: _paoma,
+                    onChanged: (r) => setState(() => _paoma = r),
+                  )
+                else ...[
+                  SegmentedButton<ChongMode>(
+                    segments: const [
+                      ButtonSegment(value: ChongMode.full, label: Text('全銃')),
+                      ButtonSegment(value: ChongMode.half, label: Text('半銃')),
+                    ],
+                    selected: {_chong},
+                    onSelectionChanged: (s) => setState(() => _chong = s.first),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    key: const Key('hk-self-draw-fixed'),
+                    '自摸固定 ×${fmtMultiplier(_selfDraw)}：每家 = 出銃 × ${fmtMultiplier(_selfDraw)} ÷ 3（共收 = 出銃 × ${fmtMultiplier(_selfDraw)}）；開枱不可改',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('三番起糊'),
+                    value: _minFaan >= 3,
+                    onChanged: (v) => setState(() => _minFaan = v ? 3 : 0),
+                  ),
+                  SwitchListTile(
+                    key: const Key('hk-falsehu-bao'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('炸糊包自摸'),
+                    subtitle: const Text('詐糊／炸糊金額跟自摸每家（出銃×1.5÷3）；開＝每位對手收三家份'),
+                    value: _falseHuBao,
+                    onChanged: (v) => setState(() => _falseHuBao = v),
+                  ),
+                  SwitchListTile(
+                    key: const Key('hk-jackpot'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Jackpot 獎池'),
+                    subtitle: const Text(
+                      '開＝每鋪每人注入 1×底（baseUnit）入獎池；食糊／自摸派晒獎池；找數退剩餘。關＝計分同舊。開枱後鎖定，唔可以中途開／關',
+                    ),
+                    value: _jackpotEnabled,
+                    onChanged: (v) => setState(() => _jackpotEnabled = v),
+                  ),
+                ],
+              ],
             ),
-            SwitchListTile(
-              key: const Key('hk-falsehu-bao'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('炸糊包自摸'),
-              value: _falseHuBao,
-              onChanged: (v) => setState(() => _falseHuBao = v),
-            ),
-          ],
+          ], // end if (_mode != GameMode.poker)
           const SizedBox(height: 24),
           BusyButton(
             key: const Key('start-game'),
             onPressed: _go,
-            label: const Text('開始記分（寫入資料庫）'),
+            label: const Text('開始記分'),
           ),
         ],
       ),
@@ -562,14 +977,82 @@ class _SetupScreenState extends State<SetupScreen> {
       const SizedBox(height: 8),
       SegmentedButton<GameMode>(
         segments: const [
-          ButtonSegment(value: GameMode.hongKong, label: Text('港式番數')),
+          ButtonSegment(value: GameMode.hongKong, label: Text('清章')),
           ButtonSegment(value: GameMode.paoma, label: Text('跑馬仔')),
+          ButtonSegment(value: GameMode.poker, label: Text('德州')),
         ],
         selected: {_mode},
         onSelectionChanged: (s) => setState(() => _mode = s.first),
       ),
       const SizedBox(height: 12),
-      if (_mode == GameMode.paoma)
+      if (_mode == GameMode.poker) ...[
+        SegmentedButton<PokerMode>(
+          segments: const [
+            ButtonSegment(value: PokerMode.chips, label: Text('有籌碼')),
+            ButtonSegment(value: PokerMode.noChips, label: Text('無籌碼')),
+          ],
+          selected: {_pokerMode},
+          onSelectionChanged: (s) => setState(() => _pokerMode = s.first),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+              child: TextField(
+                  controller: _pokerChips,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '買入籌碼'))),
+          const SizedBox(width: 8),
+          Expanded(
+              child: TextField(
+                  controller: _pokerMoney,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '買入 \$'))),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+              child: TextField(
+                  controller: _pokerSb,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '小盲'))),
+          const SizedBox(width: 8),
+          Expanded(
+              child: TextField(
+                  controller: _pokerBb,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '大盲'))),
+          const SizedBox(width: 8),
+          Expanded(
+              child: TextField(
+                  controller: _pokerAnte,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Ante'))),
+        ]),
+        ExpansionTile(
+          key: const Key('setup-poker-advanced'),
+          initiallyExpanded: false,
+          maintainState: true,
+          title: const Text('德州進階'),
+          subtitle: const Text('Straddle／Rebuy'),
+          onExpansionChanged: (_) => setState(() {}),
+          children: [
+            SwitchListTile(
+              key: const Key('setup-poker-straddle'),
+              title: const Text('Straddle（翻倍可連續）'),
+              subtitle: const Text('開局後兩手之間可揀 UTG／UTG+1… 下 Straddle'),
+              value: _pokerStraddle,
+              onChanged: (v) => setState(() => _pokerStraddle = v),
+            ),
+            SwitchListTile(
+              key: const Key('setup-poker-rebuy'),
+              title: const Text('允許 Rebuy'),
+              subtitle: const Text('枱上可再買入（籌碼↔金額自動換算）'),
+              value: _pokerRebuy,
+              onChanged: (v) => setState(() => _pokerRebuy = v),
+            ),
+          ],
+        ),
+      ] else if (_mode == GameMode.paoma)
         _PaomaStake(rules: _paoma, onChanged: (r) => setState(() => _paoma = r))
       else ...[
         Text('幾多番封頂', style: t.titleSmall),
@@ -728,22 +1211,6 @@ class _PaomaStakeState extends State<_PaomaStake> {
             if (b != null && b > 0) widget.onChanged(r.withStake(b));
           },
         ),
-        const SizedBox(height: 10),
-        Text('兩個數點讀', style: t.titleSmall),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final reading in StakeReading.values)
-              ChoiceChip(
-                label: Text(stakeReadingLabel(reading)),
-                selected: r.reading == reading,
-                onSelected: (_) =>
-                    widget.onChanged(r.copyWith(reading: reading)),
-              ),
-          ],
-        ),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(10),
@@ -752,11 +1219,9 @@ class _PaomaStakeState extends State<_PaomaStake> {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
-            '出銃：出銃者俾 \$${r.discardPayout(0)}'
-            '${r.discarderPaysAll ? '（包三家）' : ''}\n'
-            '自摸：三家各俾 \$${r.selfDrawEach(0)}，共 \$${r.selfDrawEach(0) * 3}\n'
-            '每中一馬：${r.horseMode == HorseMode.add ? '每個付錢嘅人多俾 \$${r.perHorse}' : '每個付錢嘅人多俾一份'}\n'
-            '炸糊：每家 \$${r.falseHuBao ? r.falseHuUnit * 3 : r.falseHuUnit}',
+            '固定規則：出銃、自摸每家都俾大（\$${r.stakeHigh}）\n'
+            '每中一隻馬：每個付錢嘅人多俾一個大（\$${r.perHorse}）\n'
+            '出銃 0 馬 \$${r.discardPayout(0)}；自摸每家 0 馬 \$${r.selfDrawEach(0)}',
           ),
         ),
       ],
@@ -772,119 +1237,45 @@ class _PaomaEditor extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    Widget stepper(
-      String label,
-      int value,
-      ValueChanged<int> set, {
-      int min = 0,
-      int max = 9999,
-      int step = 1,
-      String prefix = '\$',
-    }) {
-      return ListTile(
-        contentPadding: EdgeInsets.zero,
-        dense: true,
-        title: Text(label),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: '$label 減',
-              onPressed: value - step >= min ? () => set(value - step) : null,
-              icon: const Icon(Icons.remove_circle_outline),
-            ),
-            SizedBox(
-              width: 56,
-              child: Text(
-                '$prefix$value',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-            IconButton(
-              tooltip: '$label 加',
-              onPressed: value + step <= max ? () => set(value + step) : null,
-              icon: const Icon(Icons.add_circle_outline),
-            ),
-          ],
-        ),
-      );
-    }
-
     final r = rules;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        stepper(
-          '翻幾多隻馬',
-          r.horses,
-          (v) => onChanged(r.copyWith(horses: v)),
-          max: PaomaRules.maxHorses,
-          prefix: '',
-        ),
-        SegmentedButton<HorseMode>(
-          segments: const [
-            ButtonSegment(value: HorseMode.add, label: Text('每馬加錢')),
-            ButtonSegment(value: HorseMode.multiply, label: Text('每馬加一倍')),
-          ],
-          selected: {r.horseMode},
-          onSelectionChanged: (s) => onChanged(r.copyWith(horseMode: s.first)),
-        ),
-        if (r.horseMode == HorseMode.add)
-          stepper(
-            '每中一馬',
-            r.perHorse,
-            (v) => onChanged(r.copyWith(perHorse: v)),
-            step: 5,
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('翻幾多隻馬'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: '翻幾多隻馬 減',
+                onPressed: r.horses > 0
+                    ? () => onChanged(r.copyWith(horses: r.horses - 1))
+                    : null,
+                icon: const Icon(Icons.remove_circle_outline),
+              ),
+              SizedBox(
+                width: 56,
+                child: Text(
+                  '${r.horses}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                tooltip: '翻幾多隻馬 加',
+                onPressed: r.horses < PaomaRules.maxHorses
+                    ? () => onChanged(r.copyWith(horses: r.horses + 1))
+                    : null,
+                icon: const Icon(Icons.add_circle_outline),
+              ),
+            ],
           ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          title: const Text('出銃包三家'),
-          value: r.discarderPaysAll,
-          onChanged: (v) => onChanged(r.copyWith(discarderPaysAll: v)),
         ),
-        SwitchListTile(
-          key: const Key('paoma-falsehu-horses'),
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          title: const Text('炸糊計全中馬'),
-          value: r.falseHuAllHorses,
-          onChanged: (v) => onChanged(r.copyWith(falseHuAllHorses: v)),
-        ),
-        SwitchListTile(
-          key: const Key('paoma-falsehu-bao'),
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          title: const Text('炸糊包自摸'),
-          value: r.falseHuBao,
-          onChanged: (v) => onChanged(r.copyWith(falseHuBao: v)),
-        ),
-        const Divider(),
-        Text('槓同追豬', style: t.titleSmall),
-        stepper(
-          '放槓（出牌者俾）',
-          r.kongDiscard,
-          (v) => onChanged(r.copyWith(kongDiscard: v)),
-          step: 5,
-        ),
-        stepper(
-          '明槓（三家各俾）',
-          r.kongExposedEach,
-          (v) => onChanged(r.copyWith(kongExposedEach: v)),
-          step: 5,
-        ),
-        stepper(
-          '暗槓（三家各俾）',
-          r.kongConcealedEach,
-          (v) => onChanged(r.copyWith(kongConcealedEach: v)),
-          step: 5,
-        ),
-        stepper(
-          '追豬（被追者俾每家）',
-          r.pigEach,
-          (v) => onChanged(r.copyWith(pigEach: v)),
-          step: 5,
+        Text(
+          '出銃／自摸固定俾大；每中一隻馬加一個大。槓同追豬跟注碼預設。',
+          style: t.bodySmall,
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -955,7 +1346,7 @@ class _FaanTable extends StatelessWidget {
                 children: [
                   cell('番', style: head, right: false),
                   cell('出銃', style: head),
-                  cell('自摸每家', style: head),
+                  cell('自摸每家\n(×1.5÷3)', style: head),
                   cell('自摸共收', style: head),
                 ],
               ),
@@ -969,14 +1360,23 @@ class _FaanTable extends StatelessWidget {
                     cell(row.faan == 0 ? '雞糊' : '${row.faan}番', right: false),
                     cell('\$${row.discard}'),
                     cell('\$${row.selfDrawEach}'),
-                    cell('\$${row.selfDrawEach * 3}'),
+                    cell('\$${row.selfDrawTotal}'),
                   ],
                 ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
-            '炸糊${rules.falseHuBao ? '包自摸' : ''}：每家 \$${rules.falseHuEach}，合共 \$${rules.falseHuTotal}',
+            '自摸固定 ×${fmtMultiplier(rules.selfDrawMultiplier)}：'
+            '每家 = 出銃×${fmtMultiplier(rules.selfDrawMultiplier)}÷3；'
+            '例出銃 \$256 → 每家 \$128、共收 \$384',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            '詐糊／炸糊跟自摸每家'
+            '${rules.falseHuBao ? "（包自摸）" : ""}：'
+            '每家 \$${rules.falseHuEach}，合共 \$${rules.falseHuTotal}'
+            '（封頂 \$256：唔包每家 \$128／共 \$384；包每家 \$384／共 \$1152）',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

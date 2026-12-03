@@ -37,6 +37,8 @@ class ScoreEngine {
         _applySelfDraw(bags, players, draft);
       case HandType.discard:
         _applyDiscard(bags, players, draft);
+      case HandType.poker:
+        throw ScoreException('德州請用 PokerTable.recordHand，唔好經 ScoreEngine');
     }
 
     return HandResult(
@@ -122,9 +124,6 @@ class ScoreEngine {
     HandDraft draft,
   ) {
     final winner = draft.winnerIds.single;
-    final unit = rules.isPaoma
-        ? rules.paoma.selfDrawEach(draft.horses)
-        : rules.selfDrawShare(draft.faan);
     final losers = [
       for (final p in players)
         if (p.id != winner) p.id,
@@ -132,6 +131,32 @@ class ScoreEngine {
 
     bags[winner]!.hu += 1;
     bags[winner]!.zimo += 1;
+
+    // 港麻 zimoRuleVersion≥3：共收 = round(出銃×倍數)，再摊輸家；舊版／跑馬：每家固定份。
+    if (!rules.isPaoma && rules.zimoRuleVersion >= 3) {
+      final total = rules.selfDrawTotal(draft.faan);
+      if (draft.baoPlayerId != null) {
+        final bao = draft.baoPlayerId!;
+        bags[bao]!.amount -= total;
+        bags[winner]!.amount += total;
+        return;
+      }
+      final n = losers.length;
+      if (n == 0) return;
+      final base = total ~/ n;
+      var leftover = total - base * n;
+      for (final id in losers) {
+        final pay = base + (leftover > 0 ? 1 : 0);
+        if (leftover > 0) leftover--;
+        bags[id]!.amount -= pay;
+        bags[winner]!.amount += pay;
+      }
+      return;
+    }
+
+    final unit = rules.isPaoma
+        ? rules.paoma.selfDrawEach(draft.horses)
+        : rules.selfDrawShare(draft.faan);
 
     if (draft.baoPlayerId != null) {
       final bao = draft.baoPlayerId!;
@@ -248,6 +273,12 @@ extension ExtraScoring on ScoreEngine {
           amounts[id] = p.pigEach;
         }
         amounts[actorId] = -p.pigEach * others.length;
+      case ExtraKind.pokerBuyIn:
+        throw ScoreException('德州買入請用 PokerTable.recordBuyIn');
+      case ExtraKind.settleAdjust:
+        throw ScoreException('找數調整請用 recordSettleAdjust');
+      case ExtraKind.jackpotRefund:
+        throw ScoreException('獎池退回請用 GameSession.refundJackpotPool');
     }
     return [
       for (final id in ids) PlayerDelta(playerId: id, amount: amounts[id]!),

@@ -466,7 +466,7 @@ void main() {
         await tester.pump();
         expect(find.text('港麻局'), findsNothing);
         expect(find.text('跑馬局'), findsOneWidget);
-        await tester.tap(find.text('港麻'));
+        await tester.tap(find.text('清章'));
         await tester.pump();
         expect(find.text('港麻局'), findsOneWidget);
         expect(find.text('跑馬局'), findsNothing);

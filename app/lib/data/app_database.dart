@@ -45,7 +45,7 @@ class AppDatabase {
   static Future<AppDatabase> openAt(String path) async {
     final database = await openDatabase(
       path,
-      version: 5,
+      version: 12,
       onCreate: (db, version) async {
         await db.execute('''
 CREATE TABLE players (
@@ -138,12 +138,26 @@ CREATE TABLE pair_balances (
         await _upgradeTo3(db);
         await _upgradeTo4(db);
         await _upgradeTo5(db);
+        await _upgradeTo6(db);
+        await _upgradeTo7(db);
+        await _upgradeTo8(db);
+        await _upgradeTo9(db);
+        await _upgradeTo10(db);
+        await _upgradeTo11(db);
+        await _upgradeTo12(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAuthTables(db);
         if (oldVersion < 3) await _upgradeTo3(db);
         if (oldVersion < 4) await _upgradeTo4(db);
         if (oldVersion < 5) await _upgradeTo5(db);
+        if (oldVersion < 6) await _upgradeTo6(db);
+        if (oldVersion < 7) await _upgradeTo7(db);
+        if (oldVersion < 8) await _upgradeTo8(db);
+        if (oldVersion < 9) await _upgradeTo9(db);
+        await _upgradeTo10(db);
+        await _upgradeTo11(db);
+        await _upgradeTo12(db);
       },
     );
     return AppDatabase._(database);
@@ -230,6 +244,158 @@ CREATE TABLE accounts (
   created_at INTEGER NOT NULL
 )''',
         'id, handle, display_name, pin_hash, created_at');
+  }
+
+  /// v6：圈子圖示同雲端同步欄（updated_at／synced_at／dirty／icon）。
+  static Future<void> _upgradeTo6(Database db) async {
+    var cols = await db.rawQuery('PRAGMA table_info(groups)');
+    if (cols.isEmpty) {
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS groups ('
+        'id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL)',
+      );
+      cols = await db.rawQuery('PRAGMA table_info(groups)');
+    }
+    final names = {for (final c in cols) c['name'] as String};
+    if (!names.contains('icon')) {
+      await db.execute('ALTER TABLE groups ADD COLUMN icon BLOB');
+    }
+    if (!names.contains('icon_version')) {
+      await db.execute('ALTER TABLE groups ADD COLUMN icon_version INTEGER');
+    }
+    if (!names.contains('updated_at')) {
+      await db.execute(
+          'ALTER TABLE groups ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0');
+      await db.execute(
+          'UPDATE groups SET updated_at = created_at WHERE updated_at = 0');
+    }
+    if (!names.contains('synced_at')) {
+      await db.execute('ALTER TABLE groups ADD COLUMN synced_at INTEGER');
+    }
+    if (!names.contains('dirty')) {
+      await db.execute(
+          'ALTER TABLE groups ADD COLUMN dirty INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!names.contains('icon_pending')) {
+      await db.execute(
+          'ALTER TABLE groups ADD COLUMN icon_pending INTEGER NOT NULL DEFAULT 0');
+    }
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS group_tombstones (
+  group_id TEXT PRIMARY KEY,
+  deleted_at INTEGER NOT NULL
+)''');
+  }
+
+  /// v7：圈子預設玩法（rules_json）。
+  static Future<void> _upgradeTo7(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(groups)');
+    if (cols.isEmpty) return;
+    final names = {for (final c in cols) c['name'] as String};
+    if (!names.contains('rules_json')) {
+      await db.execute('ALTER TABLE groups ADD COLUMN rules_json TEXT');
+    }
+  }
+
+  /// v8：用戶自訂快捷玩法（跟帳號雲端同步）。
+  static Future<void> _upgradeTo8(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS rules_presets ('
+      'id TEXT PRIMARY KEY, '
+      'name TEXT NOT NULL, '
+      'rules_json TEXT NOT NULL, '
+      'updated_at INTEGER NOT NULL, '
+      'deleted_at INTEGER, '
+      'dirty INTEGER NOT NULL DEFAULT 1, '
+      'synced_at INTEGER)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS rules_preset_tombstones ('
+      'preset_id TEXT PRIMARY KEY, '
+      'deleted_at INTEGER NOT NULL)',
+    );
+  }
+
+  /// v12：G-P1-03 Jackpot 手數欄（注入／派發／餘額）。
+  static Future<void> _upgradeTo12(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(hands)');
+    if (cols.isEmpty) return;
+    final names = {for (final c in cols) c['name'] as String};
+    if (!names.contains('jackpot_inject')) {
+      await db.execute(
+        'ALTER TABLE hands ADD COLUMN jackpot_inject INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!names.contains('jackpot_award')) {
+      await db.execute(
+        'ALTER TABLE hands ADD COLUMN jackpot_award INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!names.contains('jackpot_pool_after')) {
+      await db.execute(
+        'ALTER TABLE hands ADD COLUMN jackpot_pool_after INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
+
+  /// v11：§33 audit + poker action outbox（client_id 去重）。
+  static Future<void> _upgradeTo11(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS session_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor_id TEXT,
+  before_json TEXT,
+  after_json TEXT,
+  created_at INTEGER NOT NULL
+);
+''');
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS poker_action_outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  player_id TEXT NOT NULL,
+  action_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(session_id, client_id)
+);
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS session_audit_sid ON session_audit(session_id)',
+    );
+  }
+
+  /// v10：§33 PairGameBalance（按 game_type 分帳）。
+  static Future<void> _upgradeTo10(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS pair_game_balances (
+  player_a TEXT NOT NULL,
+  player_b TEXT NOT NULL,
+  group_id TEXT NOT NULL DEFAULT '',
+  game_type TEXT NOT NULL,
+  net_amount INTEGER NOT NULL,
+  games_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (player_a, player_b, group_id, game_type)
+);
+''');
+  }
+
+  /// v9：圈子 guild — 擁有者標記（成員機只讀同步）。
+  static Future<void> _upgradeTo9(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(groups)');
+    if (cols.isEmpty) return;
+    final names = {for (final c in cols) c['name'] as String};
+    if (!names.contains('owner_id')) {
+      await db.execute('ALTER TABLE groups ADD COLUMN owner_id TEXT');
+    }
+    if (!names.contains('i_am_owner')) {
+      await db.execute(
+          'ALTER TABLE groups ADD COLUMN i_am_owner INTEGER NOT NULL DEFAULT 1');
+    }
   }
 
   static Future<void> _rebuildWithout(

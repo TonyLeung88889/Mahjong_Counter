@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../stats/session_stats.dart';
 
-/// 全部／港麻／跑馬仔：個人檔、牌友、對帳共用。
+/// 全部／清章／跑馬仔／德州：個人檔、牌友、對帳共用。
 class ModeFilterBar extends StatelessWidget {
   const ModeFilterBar({
     super.key,

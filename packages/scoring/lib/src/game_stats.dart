@@ -83,7 +83,12 @@ GameStats computeGameStats(GameSession s) {
     }
   }
   for (final e in s.extras) {
-    if (e.kind != ExtraKind.chasePig) bump(kongs, e.actorId);
+    if (e.kind != ExtraKind.chasePig &&
+        e.kind != ExtraKind.settleAdjust &&
+        e.kind != ExtraKind.pokerBuyIn &&
+        e.kind != ExtraKind.jackpotRefund) {
+      bump(kongs, e.actorId);
+    }
     for (final d in e.deltas) {
       bump(net, d.playerId, d.amount);
     }

@@ -34,12 +34,24 @@ class SwapRecord {
   final String inId;
 }
 
-/// 一個人喺一場嘅食糊／自摸／出銃次數。
+/// 一個人喺一場嘅食糊／自摸／出銃次數（同可選莊家統計）。
 class PlayerCounts {
-  const PlayerCounts({this.hu = 0, this.zimo = 0, this.chong = 0});
+  const PlayerCounts({
+    this.hu = 0,
+    this.zimo = 0,
+    this.chong = 0,
+    this.dealerHands = 0,
+    this.dealerWins = 0,
+  });
   final int hu;
   final int zimo;
   final int chong;
+
+  /// 坐莊鋪數（本機由座位＋贏家重建；雲端舊資料可能 0）。
+  final int dealerHands;
+
+  /// 坐莊時贏（連莊）。
+  final int dealerWins;
 }
 
 class SessionRecord {
@@ -50,11 +62,13 @@ class SessionRecord {
     required this.nets,
     required this.names,
     this.groupName,
+    this.groupId,
     this.transfers = const [],
     this.remote = false,
     this.swaps = const [],
     this.mode,
     this.counts = const {},
+    this.handCount = 0,
     this.live = false,
     this.settledAt,
   });
@@ -64,6 +78,9 @@ class SessionRecord {
 
   /// 參與者 id → 食糊／自摸／出銃（舊資料可能冇）。
   final Map<String, PlayerCounts> counts;
+
+  /// 呢場總鋪數（流局都計）；0 = 未知。
+  final int handCount;
 
   /// 進行中（未找數）。
   final bool live;
@@ -77,6 +94,9 @@ class SessionRecord {
   final String id;
   final String title;
   final String? groupName;
+
+  /// 圈子 id（上傳 guild 統計用）。
+  final String? groupId;
   final DateTime startedAt;
 
   /// 參與者 id → 呢場淨輸贏。
@@ -107,8 +127,9 @@ class SessionRecord {
 /// 戰績頁嘅玩法篩選。
 enum ModeFilter {
   all('全部'),
-  hongKong('港麻'),
-  paoma('跑馬仔');
+  hongKong('清章'),
+  paoma('跑馬仔'),
+  poker('德州');
 
   const ModeFilter(this.label);
   final String label;
@@ -117,6 +138,7 @@ enum ModeFilter {
         ModeFilter.all => true,
         ModeFilter.hongKong => mode == GameMode.hongKong,
         ModeFilter.paoma => mode == GameMode.paoma,
+        ModeFilter.poker => mode == GameMode.poker,
       };
 
   /// 伺服器 `?mode=` 參數（全部 = 唔加）。
@@ -124,6 +146,7 @@ enum ModeFilter {
         ModeFilter.all => null,
         ModeFilter.hongKong => GameMode.hongKong.name,
         ModeFilter.paoma => GameMode.paoma.name,
+        ModeFilter.poker => GameMode.poker.name,
       };
 }
 

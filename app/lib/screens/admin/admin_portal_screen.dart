@@ -6,6 +6,7 @@ import 'admin_audit_page.dart';
 import 'admin_common.dart';
 import 'admin_db_pages.dart';
 import 'admin_entitlements_page.dart';
+import 'admin_groups_pages.dart';
 import 'admin_overview_page.dart';
 import 'admin_sessions_pages.dart';
 import 'admin_users_pages.dart';
@@ -13,7 +14,7 @@ import 'admin_users_pages.dart';
 /// 「管理後台」入口標籤。
 const adminPortalLabel = '管理後台';
 
-/// 管理後台主頁：六個部分。
+/// 管理後台主頁：七個部分。
 class AdminPortalScreen extends StatefulWidget {
   const AdminPortalScreen({super.key, required this.service});
 
@@ -45,6 +46,7 @@ class _AdminPortalScreenState extends State<AdminPortalScreen> {
     final sections = <(String, IconData, Widget Function())>[
       ('總覽', Icons.dashboard_outlined, () => AdminOverviewPage(service: s)),
       ('用戶', Icons.people_outline, () => AdminUsersPage(service: s)),
+      ('圈子', Icons.groups_outlined, () => AdminGroupsPage(service: s)),
       ('牌局', Icons.grid_view, () => AdminSessionsPage(service: s)),
       (
         'Premium／訂閱',

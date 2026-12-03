@@ -14,6 +14,9 @@ enum HandType {
 
   /// Manual penalty / bonus not tied to a hu.
   penalty,
+
+  /// 德州：一局結束，贏家分彩池。
+  poker,
 }
 
 /// Who pays on a discarded win.
@@ -80,6 +83,9 @@ class HandResult {
     this.baoPlayerId,
     this.note,
     this.horses = 0,
+    this.jackpotInject = 0,
+    this.jackpotAward = 0,
+    this.jackpotPoolAfter = 0,
   });
 
   final int index;
@@ -93,6 +99,15 @@ class HandResult {
   final String? baoPlayerId;
   final String? note;
   final List<PlayerDelta> deltas;
+
+  /// G-P1-03：呢鋪注入獎池總額（每人 ante × 座位數）；關＝0。
+  final int jackpotInject;
+
+  /// G-P1-03：呢鋪由獎池派發總額（食糊／自摸）；冇派＝0。
+  final int jackpotAward;
+
+  /// G-P1-03：打完呢鋪之後獎池餘額（Undo／重放權威來源）。
+  final int jackpotPoolAfter;
 
   int amountOf(String playerId) {
     for (final d in deltas) {
@@ -110,6 +125,10 @@ class HandResult {
         'baoPlayerId': baoPlayerId,
         'note': note,
         if (horses != 0) 'horses': horses,
+        if (jackpotInject != 0) 'jackpotInject': jackpotInject,
+        if (jackpotAward != 0) 'jackpotAward': jackpotAward,
+        if (jackpotInject != 0 || jackpotAward != 0 || jackpotPoolAfter != 0)
+          'jackpotPoolAfter': jackpotPoolAfter,
         'deltas': [
           for (final d in deltas)
             {
@@ -132,6 +151,9 @@ class HandResult {
       baoPlayerId: json['baoPlayerId'] as String?,
       note: json['note'] as String?,
       horses: json['horses'] as int? ?? 0,
+      jackpotInject: json['jackpotInject'] as int? ?? 0,
+      jackpotAward: json['jackpotAward'] as int? ?? 0,
+      jackpotPoolAfter: json['jackpotPoolAfter'] as int? ?? 0,
       deltas: [
         for (final raw in json['deltas'] as List)
           PlayerDelta(

@@ -2,11 +2,14 @@ import 'models.dart';
 
 /// 計分玩法。
 enum GameMode {
-  /// 港式番數（番值曲線）。
+  /// 港式番數（番值曲線）／清章。
   hongKong,
 
   /// 跑馬仔：每鋪一個底，中馬加錢；另計槓同追豬。
   paoma,
+
+  /// 德州撲克（有籌碼／無籌碼流程）。
+  poker,
 }
 
 /// 中馬點計錢。
@@ -49,6 +52,15 @@ enum ExtraKind {
 
   /// 追豬：被追嗰個（[ExtraPayment.actorId]）俾其餘三家各一份。
   chasePig,
+
+  /// 找數時調整金額倍率／上限（場淨額調整，唔改單鋪流水明細）。
+  settleAdjust,
+
+  /// 德州：買入／再買入（金額為正數＝玩家投放嘅金額）。
+  pokerBuyIn,
+
+  /// 清章 Jackpot：場結算前將剩餘獎池退回在座玩家（零和結清）。
+  jackpotRefund,
 }
 
 String extraKindLabel(ExtraKind k) => switch (k) {
@@ -56,6 +68,9 @@ String extraKindLabel(ExtraKind k) => switch (k) {
       ExtraKind.kongExposed => '明槓',
       ExtraKind.kongConcealed => '暗槓',
       ExtraKind.chasePig => '追豬',
+      ExtraKind.settleAdjust => '找數調整',
+      ExtraKind.pokerBuyIn => '德州買入',
+      ExtraKind.jackpotRefund => '獎池退回',
     };
 
 /// 跑馬仔規則。每場開枱時抄一份落牌局（rules_json），所以每場可以唔同。
@@ -63,16 +78,16 @@ String extraKindLabel(ExtraKind k) => switch (k) {
 /// 注碼係一對 1:2 嘅數：細數 = [stake]（底），大數永遠 = 2 × 底
 /// （例如 \$10/\$20、\$20/\$40、\$50/\$100），唔可以另外設。
 ///
-/// 預設（注碼 \$10/\$20）：出銃者俾 \$20、自摸三家各俾 \$10、
-/// 翻 4 隻馬、每中一馬每個付錢嘅人多俾 \$10；放槓 \$30（出牌者俾）、
+/// 預設（注碼 \$10/\$20）：出銃同自摸每家都俾大數（\$20），
+/// 翻 4 隻馬、每中一馬每個付錢嘅人多俾一個大（\$20）；放槓 \$30（出牌者俾）、
 /// 明槓三家各 \$10、暗槓三家各 \$20、追豬每家 \$10。
-/// 槓／追豬／每馬預設跟注碼按比例（見 [PaomaRules.forStake]），可以再改。
+/// 開枱唔再揀點讀／馬模式／詐糊選項——固定呢套；只揀注碼同翻幾多隻馬。
 class PaomaRules {
   const PaomaRules({
     this.stake = 10,
-    this.reading = StakeReading.discardHigh,
+    this.reading = StakeReading.allHigh,
     this.horses = 4,
-    this.perHorse = 10,
+    this.perHorse = 20,
     this.horseMode = HorseMode.add,
     this.discarderPaysAll = false,
     this.falseHuAllHorses = true,
@@ -83,11 +98,11 @@ class PaomaRules {
     this.pigEach = 10,
   });
 
-  /// 按注碼（底）出預設：每馬 = 底、放槓 = 3×底、明槓每家 = 底、
-  /// 暗槓每家 = 2×底、追豬每家 = 底。
+  /// 按注碼出預設：出銃／自摸都俾大；每馬 = 大數；放槓 = 3×底、
+  /// 明槓每家 = 底、暗槓每家 = 2×底、追豬每家 = 底。
   factory PaomaRules.forStake(
     int stake, {
-    StakeReading reading = StakeReading.discardHigh,
+    StakeReading reading = StakeReading.allHigh,
     int horses = 4,
     HorseMode horseMode = HorseMode.add,
     bool discarderPaysAll = false,
@@ -102,7 +117,7 @@ class PaomaRules {
         discarderPaysAll: discarderPaysAll,
         falseHuAllHorses: falseHuAllHorses,
         falseHuBao: falseHuBao,
-        perHorse: stake,
+        perHorse: stake * 2,
         kongDiscard: stake * 3,
         kongExposedEach: stake,
         kongConcealedEach: stake * 2,
@@ -123,7 +138,7 @@ class PaomaRules {
   /// 每鋪翻幾多隻馬（0–8）。
   final int horses;
 
-  /// 每中一隻馬，每個付錢嘅人多付幾多（[HorseMode.add] 先用）。
+  /// 每中一隻馬，每個付錢嘅人多付幾多（預設 = 大數；[HorseMode.add] 先用）。
   final int perHorse;
   final HorseMode horseMode;
 
@@ -213,15 +228,10 @@ class PaomaRules {
         pigEach: pigEach ?? this.pigEach,
       );
 
-  /// 改注碼：槓／追豬／每馬按新注碼重設預設，其他設定保留。
+  /// 改注碼：重設為固定規則（出銃／自摸俾大、每馬加一個大），保留翻馬數。
   PaomaRules withStake(int newStake) => PaomaRules.forStake(
         newStake,
-        reading: reading,
         horses: horses,
-        horseMode: horseMode,
-        discarderPaysAll: discarderPaysAll,
-        falseHuAllHorses: falseHuAllHorses,
-        falseHuBao: falseHuBao,
       );
 
   Map<String, dynamic> toJson() => {
