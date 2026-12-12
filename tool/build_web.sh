@@ -4,13 +4,15 @@ cd "$(dirname "$0")/.."
 export PATH="${FLUTTER:-/home/box/flutter/bin}:$PATH"
 cd app
 # --no-web-resources-cdn: local canvaskit (required by our CSP)
-# --pwa-strategy=none: skip Flutter stub SW (reload loop). Installability: app/web/pwa_sw.js via splash_boot.js
+# --no-wasm-dry-run: keep JS/CanvasKit build without dry-run warning
+# Installability: app/web/pwa_sw.js via splash_boot.js (flutter_bootstrap.js omits Flutter SW)
 flutter build web --release --base-href /app/ \
   --no-web-resources-cdn \
-  --pwa-strategy=none
+  --no-wasm-dry-run
 cd ..
 rm -rf server/web
 cp -a app/build/web server/web
+rm -f server/web/flutter_service_worker.js
 # Sanity
 grep -q '1.0.' server/web/version.json
 grep -q 'useLocalCanvasKit' server/web/flutter_bootstrap.js || grep -q 'onEntrypointLoaded' server/web/flutter_bootstrap.js

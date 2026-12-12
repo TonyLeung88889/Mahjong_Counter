@@ -328,6 +328,7 @@ class PlayerTechMetrics {
     required this.defenseScore,
     required this.efficiencyScore,
     required this.styleTag,
+    this.titles = const [],
     required this.seatAnalysis,
   });
 
@@ -367,6 +368,9 @@ class PlayerTechMetrics {
   final int efficiencyScore;
 
   final String styleTag;
+
+  /// 額外成就稱號（可擁有多個徽章，例如「連勝推土機」「零出銃鐵壁」「滿貫爆棚王」等）
+  final List<String> titles;
   final SeatPositionAnalysis seatAnalysis;
 
   /// 食糊率 / 勝率
@@ -482,7 +486,8 @@ SessionTechReport analyzeSessions(
             if (a.maxFaan == null || hand.faan > a.maxFaan!) {
               a.maxFaan = hand.faan;
             }
-          } else if (session.rules.mode == GameMode.paoma) {
+          } else if (session.rules.mode == GameMode.paoma &&
+              hand.type == HandType.selfDraw) {
             a.horseSum += hand.horses;
             a.horseCount += 1;
           }
@@ -562,13 +567,42 @@ SessionTechReport analyzeSessions(
     final efficiencyScore =
         ((pf.clamp(0.0, 3.0) / 3.0) * 100).round().clamp(10, 100);
 
+    final zimoRate = a.hu == 0 ? 0.0 : a.zimo / a.hu;
+    final avgFaan = a.faanCount == 0 ? null : a.faanSum / a.faanCount;
+    final avgHorses = a.horseCount == 0 ? null : a.horseSum / a.horseCount;
+
     final styleTag = _classifyStyle(
       isPokerOnly: isPokerOnly,
       hands: a.hands,
       winRate: winRate,
       chongRate: chongRate,
       pf: pf,
-      zimoRate: a.hu == 0 ? 0.0 : a.zimo / a.hu,
+      zimoRate: zimoRate,
+      avgFaan: avgFaan,
+      maxFaan: a.maxFaan,
+      avgHorses: avgHorses,
+      maxWinStreak: maxWinStreak,
+      totalNet: a.totalNet,
+    );
+
+    final titles = _earnTitles(
+      isPokerOnly: isPokerOnly,
+      hands: a.hands,
+      hu: a.hu,
+      zimo: a.zimo,
+      chong: a.chong,
+      totalNet: a.totalNet,
+      winRate: winRate,
+      zimoRate: zimoRate,
+      chongRate: chongRate,
+      pf: pf,
+      maxWinStreak: maxWinStreak,
+      maxLoseStreak: maxLoseStreak,
+      maxDrawdown: maxDd,
+      handStdDev: stdDev,
+      avgFaan: avgFaan,
+      maxFaan: a.maxFaan,
+      avgHorses: avgHorses,
     );
 
     final seatAnalysis = analyzeSeatPositionsFor(
@@ -592,13 +626,14 @@ SessionTechReport analyzeSessions(
       maxWinStreak: maxWinStreak,
       maxLoseStreak: maxLoseStreak,
       handStdDev: stdDev,
-      avgWinningFaan: a.faanCount == 0 ? null : a.faanSum / a.faanCount,
+      avgWinningFaan: avgFaan,
       maxWinningFaan: a.maxFaan,
-      avgHorsesHit: a.horseCount == 0 ? null : a.horseSum / a.horseCount,
+      avgHorsesHit: avgHorses,
       offenseScore: offenseScore,
       defenseScore: defenseScore,
       efficiencyScore: efficiencyScore,
       styleTag: styleTag,
+      titles: List.unmodifiable(titles),
       seatAnalysis: seatAnalysis,
     ));
   }
@@ -651,20 +686,87 @@ String _classifyStyle({
   required double chongRate,
   required double pf,
   required double zimoRate,
+  required double? avgFaan,
+  required int? maxFaan,
+  required double? avgHorses,
+  required int maxWinStreak,
+  required int totalNet,
 }) {
   if (hands < 3) return '樣本累積中';
   if (isPokerOnly) {
-    if (pf >= 1.5 && winRate >= 0.30) return '高效率收割者';
+    if (pf >= 1.8 && winRate >= 0.35) return '德州收割機';
+    if (pf >= 1.5 && winRate >= 0.28) return '高效率狙擊手';
     if (pf >= 1.2) return '穩健盈利型';
+    if (winRate >= 0.35 && totalNet < 0) return '高波動激進派';
     if (winRate >= 0.35) return '積極施壓型';
-    return '波動調整型';
+    if (totalNet < 0) return '逆風調整型';
+    return '冷靜觀察型';
   }
+  if (winRate >= 0.35 && chongRate <= 0.10 && pf >= 1.5) return '無雙雀神';
   if (winRate >= 0.32 && chongRate <= 0.12) return '攻守兼備雀聖';
-  if (zimoRate >= 0.55 && winRate >= 0.25) return '天選自摸王';
+  if (zimoRate >= 0.60 && winRate >= 0.25) return '天選自摸王';
+  if ((maxFaan ?? 0) >= 10 && (avgFaan ?? 0) >= 6.0) return '大牌重砲手';
+  if ((avgHorses ?? 0) >= 2.0 && winRate >= 0.25) return '跑馬神槍手';
+  if (maxWinStreak >= 4) return '連莊推土機';
+  if (chongRate <= 0.08 && totalNet > 0) return '銅牆鐵壁大師';
   if (chongRate <= 0.10) return '鐵壁防守型';
-  if (winRate >= 0.30 && chongRate >= 0.22) return '高風險進攻手';
-  if (pf >= 1.35) return '高盈虧比老手';
+  if (winRate >= 0.32 && chongRate >= 0.22) return '玉石俱焚猛將';
+  if (chongRate >= 0.25 && totalNet < 0) return '慈善派錢大善人';
+  if (winRate >= 0.30 && (avgFaan ?? 99) <= 3.5) return '極速雞糊快槍手';
+  if (pf >= 1.45) return '高盈虧比老手';
+  if (totalNet > 0 && winRate < 0.25) return '一擊必殺偷雞王';
   return '均衡實戰型';
+}
+
+List<String> _earnTitles({
+  required bool isPokerOnly,
+  required int hands,
+  required int hu,
+  required int zimo,
+  required int chong,
+  required int totalNet,
+  required double winRate,
+  required double zimoRate,
+  required double chongRate,
+  required double pf,
+  required int maxWinStreak,
+  required int maxLoseStreak,
+  required int maxDrawdown,
+  required double handStdDev,
+  required double? avgFaan,
+  required int? maxFaan,
+  required double? avgHorses,
+}) {
+  if (hands < 3) return const [];
+  final badges = <String>[];
+
+  if (maxWinStreak >= 3) badges.add('連勝推土機');
+  if (maxLoseStreak >= 4) badges.add('逆風抗壓王');
+  if (totalNet > 0 && pf >= 2.0) badges.add('精準印鈔機');
+  if (totalNet > 0 && maxDrawdown == 0 && hands >= 4) badges.add('全程順風');
+  if (totalNet > 0 && maxDrawdown > 0 && totalNet >= maxDrawdown) {
+    badges.add('絕地反擊手');
+  }
+
+  if (isPokerOnly) {
+    if (winRate >= 0.40) badges.add('底池收割者');
+    if (handStdDev >= 80) badges.add('心跳過山車');
+    if (totalNet < 0 && hands >= 5) badges.add('籌碼慈善家');
+    return badges;
+  }
+
+  if (chong == 0) badges.add('零出銃鐵壁');
+  if (zimo >= 2 && zimoRate >= 0.60) badges.add('自摸磁鐵');
+  if (winRate >= 0.38) badges.add('食糊機器');
+  if ((maxFaan ?? 0) >= 10) badges.add('滿貫爆棚王');
+  if ((avgFaan ?? 0) >= 6.0 && hu >= 2) badges.add('大牌專家');
+  if ((avgFaan ?? 99) <= 2.5 && hu >= 3) badges.add('速戰速決王');
+  if ((avgHorses ?? 0) >= 2.0) badges.add('馬神附體');
+  if (chongRate >= 0.25 && chong >= 2) badges.add('放銃大善人');
+  if (chong > 0 && chongRate <= 0.10 && hands >= 6) badges.add('避銃雷達');
+  if (hu > 0 && zimo == 0 && hu >= 3) badges.add('捉銃狙擊手');
+
+  return badges;
 }
 
 List<String> _buildInsights({

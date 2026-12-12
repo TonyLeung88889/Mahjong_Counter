@@ -178,6 +178,24 @@ LIMIT 1
 
   Future<void> setMePlayerId(String id) => setKv('me_player_id', id);
 
+  /// 確保登入帳號喺本機有對應嘅「我」玩家並已連結（新機／換帳號 wipeAll 後用）。
+  Future<String> ensureMePlayer({
+    required String accountId,
+    required String displayName,
+  }) async {
+    var meId = await playerForAccount(accountId);
+    meId ??= await mePlayerId();
+    if (meId == null) {
+      meId = newId();
+      await upsertPlayer(
+        Player(id: meId, name: displayName.trim().isEmpty ? '你' : displayName),
+      );
+    }
+    await setMePlayerId(meId);
+    await linkAccount(meId, accountId);
+    return meId;
+  }
+
   /// 每個群組上次用開嘅規則（注碼）。冇群組嘅臨時局共用一個。
   static String lastRulesKey(String? groupId) =>
       'last_rules:${groupId ?? '_none'}';
@@ -1264,6 +1282,7 @@ ORDER BY p.name
       'rules_json': '{}',
       'started_at': startedAt,
       if (settledAt != null) 'settled_at': settledAt,
+      'synced_at': now,
     });
     var i = 0;
     for (final pl in players) {
@@ -1280,7 +1299,7 @@ ORDER BY p.name
     notifyChanged();
   }
 
-  Future<void> importSession(GameSession s) async {
+  Future<void> importSession(GameSession s, {bool markSynced = false}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final p in s.participants) {
       await db.insert(
@@ -1296,6 +1315,8 @@ ORDER BY p.name
       'status': s.status.name,
       'rules_json': jsonEncode(s.rules.toJson()),
       'started_at': s.startedAt.millisecondsSinceEpoch,
+      if (s.settledAt != null)
+        'settled_at': s.settledAt!.millisecondsSinceEpoch,
     });
     for (var i = 0; i < s.initialPlayers.length; i++) {
       await db.insert('seats', {
@@ -1321,7 +1342,12 @@ ORDER BY p.name
     for (final e in s.extras) {
       await insertExtra(s.id, e);
     }
-    await _markPending(s.id);
+    if (markSynced) {
+      await this.markSynced(s.id);
+      notifyChanged();
+    } else {
+      await _markPending(s.id);
+    }
   }
 
   Future<void> insertHand(String sessionId, HandResult hand) async {
@@ -1723,7 +1749,7 @@ WHERE w.session_id = ?
       await db.update(
         'pair_game_balances',
         {
-          'net_amount': (row['net_amount'] as int) + signed.toInt(),
+          'net_amount': (row['net_amount'] as num) + signed,
           'games_count': (row['games_count'] as int) + (incrementGames ? 1 : 0),
           'updated_at': now,
         },

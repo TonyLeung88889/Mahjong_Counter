@@ -171,6 +171,32 @@ class DaySessionRepository {
     );
   }
 
+  /// 更新全日局嘅各玩法預設規則（清章／跑馬仔／德州撲克）。
+  Future<void> updateRules(
+    String daySessionId, {
+    RuleSet? hkRules,
+    RuleSet? paomaRules,
+    RuleSet? pokerRules,
+  }) async {
+    final values = <String, Object?>{};
+    if (hkRules != null) {
+      values['hk_rules_json'] = jsonEncode(hkRules.toJson());
+    }
+    if (paomaRules != null) {
+      values['paoma_rules_json'] = jsonEncode(paomaRules.toJson());
+    }
+    if (pokerRules != null) {
+      values['poker_rules_json'] = jsonEncode(pokerRules.toJson());
+    }
+    if (values.isEmpty) return;
+    await _db.update(
+      'day_sessions',
+      values,
+      where: 'id = ?',
+      whereArgs: [daySessionId],
+    );
+  }
+
   /// 結算整個全日局：
   /// 自動將所有尚未找數的子場呼叫 [GameRepository.settleSession]，
   /// 確保每一場全日局都正式寫入 `pair_balances`、`pair_game_balances`、

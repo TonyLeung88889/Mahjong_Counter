@@ -66,14 +66,16 @@ class SyncService {
     if (me == null || !api.hasServer) {
       return const SyncOutcome(uploaded: 0, offline: false, skipped: true);
     }
-    final meId = await repo.mePlayerId();
-    if (meId != null) await repo.linkAccount(meId, me.id);
+    final meId = await repo.ensureMePlayer(
+      accountId: me.id,
+      displayName: me.displayName,
+    );
     var uploaded = 0;
     final conflicts = <String, Set<String>>{};
     final deleted = <String>{};
     String? errorMessage;
     try {
-      if (meId != null && await repo.getKv('avatar_pending') == '1') {
+      if (await repo.getKv('avatar_pending') == '1') {
         final bytes = await repo.avatarOf(meId);
         if (bytes == null) {
           await api.deleteAvatar();
@@ -142,7 +144,17 @@ class SyncService {
         final live = await repo.liveSessionIds();
         final gens = {for (final id in pending) id: repo.changeGeneration(id)};
         final records = await repo.syncRecords();
-        for (final r in records.where((r) => pending.contains(r.id))) {
+        // 先上傳已找數場次（釋放伺服器 live_seats），再上傳進行中場次，
+        // 避免全日局／連開新場時先傳新場觸發 409 IN_LIVE_GAME 而卡喺「未同步」。
+        final toUpload = [
+          for (final r in records)
+            if (pending.contains(r.id)) r,
+        ]..sort((a, b) {
+            final aLive = live.contains(a.id) ? 1 : 0;
+            final bLive = live.contains(b.id) ? 1 : 0;
+            return aLive.compareTo(bLive);
+          });
+        for (final r in toUpload) {
           try {
             final game = await repo.loadSession(r.id);
             Map<String, dynamic>? pokerJson;
@@ -236,7 +248,9 @@ class SyncService {
 
   /// 第二部機／重裝：Premium 同步後將伺服器上我份嘅牌局拉落本機，主頁先睇到。
   Future<int> hydrateLocalSessions() async {
-    if (api.me == null) return 0;
+    final me = api.me;
+    if (me == null) return 0;
+    await repo.ensureMePlayer(accountId: me.id, displayName: me.displayName);
     try {
       final raw = await api.mySessions();
       final localIds = {for (final s in await repo.listSessions()) s.id};
@@ -255,7 +269,13 @@ class SyncService {
         final players =
             (full['players'] as List? ?? const []).cast<Map<String, dynamic>>();
         if (game is Map<String, dynamic>) {
-          await importHostedGame(repo, game, players);
+          await importHostedGame(
+            repo,
+            game,
+            players,
+            markSynced: true,
+            settledAtMs: (full['settledAt'] as num?)?.toInt(),
+          );
         } else {
           await repo.importCloudStub(full);
         }
@@ -272,8 +292,10 @@ class SyncService {
   Future<List<SessionRecord>> remoteRecords() async {
     final me = api.me;
     if (me == null) return [];
-    final meId = await repo.mePlayerId();
-    if (meId == null) return [];
+    final meId = await repo.ensureMePlayer(
+      accountId: me.id,
+      displayName: me.displayName,
+    );
     try {
       final raw = await api.mySessions();
       final byAccount = {
@@ -685,7 +707,13 @@ class MyRecords {
 
 /// 本機已找數牌局 + （有登入同網絡時）伺服器上我份嘅牌局，同 id 以本機為準。
 Future<MyRecords> loadMyRecords(GameRepository repo, ApiClient api) async {
-  final meId = await repo.mePlayerId();
+  final me = api.me;
+  final meId = me != null
+      ? await repo.ensureMePlayer(
+          accountId: me.id,
+          displayName: me.displayName,
+        )
+      : await repo.mePlayerId();
   final local = await repo.settledRecords();
   final remote = await SyncService(repo, api).remoteRecords();
   final merged = mergeRecords(local, remote);

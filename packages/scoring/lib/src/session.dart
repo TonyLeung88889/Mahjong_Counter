@@ -489,15 +489,40 @@ class GameSession {
         for (final e in standings().entries) e.key: e.value.net,
       };
 
-  List<Transfer> settlement() => settle(nets());
+  /// 找數畫面預覽用淨額：若仍有未退回嘅 Jackpot 獎池（未找數時），
+  /// 預先計入平均退回在座玩家嘅金額，確保合計為 0、唔會令找數頁崩潰。
+  Map<String, int> netsForSettlement() {
+    final map = nets();
+    if (isSettled) return map;
+    final pool = jackpotPool;
+    if (pool <= 0 || _seats.isEmpty) return map;
+    final n = _seats.length;
+    final share = pool ~/ n;
+    var left = pool - share * n;
+    for (final p in _seats) {
+      final add = share + (left > 0 ? 1 : 0);
+      if (left > 0) left--;
+      if (add != 0) {
+        map[p.id] = (map[p.id] ?? 0) + add;
+      }
+    }
+    return map;
+  }
+
+  List<Transfer> settlement() => settle(netsForSettlement());
 
   /// 原貌找數：逐鋪／槓轉帳串起（見 [originalAppearanceTransfers]）。
+  /// 開啟 Jackpot 獎池時單鋪未必零和，改回傳以結算淨額計嘅轉帳以免崩潰。
   List<Transfer> originalSettlement() {
     final groups = <List<PlayerDelta>>[
       for (final h in hands) h.deltas,
       for (final e in extras) e.deltas,
     ];
-    return originalAppearanceTransfers(groups);
+    try {
+      return originalAppearanceTransfers(groups);
+    } on StateError {
+      return settle(netsForSettlement());
+    }
   }
 
   String settlementText() => formatSettlementText(

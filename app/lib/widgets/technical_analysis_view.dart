@@ -174,10 +174,44 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
                         ),
                       Chip(
                         label: Text(m.styleTag),
+                        backgroundColor: cs.secondaryContainer,
                         visualDensity: VisualDensity.compact,
                       ),
                     ],
                   ),
+                  if (m.titles.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final title in m.titles)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: cs.primary.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Text(
+                              '🏅 $title',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color: cs.onPrimaryContainer,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Text(
                     '淨額 ${m.totalNet >= 0 ? '+${m.totalNet}' : '${m.totalNet}'} · '

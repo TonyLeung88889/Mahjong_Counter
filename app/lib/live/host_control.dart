@@ -35,8 +35,10 @@ Object? remapIds(Object? v, Map<String, String> ids) {
 Future<String> importHostedGame(
   GameRepository repo,
   Map<String, dynamic> rawGame,
-  List<Map<String, dynamic>> players,
-) async {
+  List<Map<String, dynamic>> players, {
+  bool markSynced = false,
+  int? settledAtMs,
+}) async {
   final id = rawGame['id'] as String;
   if (await repo.loadSession(id) != null) return id;
   final byAccount = {
@@ -61,7 +63,11 @@ Future<String> importHostedGame(
   final game = decodeSession(
     remapIds(rawGame, idMap)! as Map<String, dynamic>,
   );
-  await repo.importSession(game);
+  if (settledAtMs != null) {
+    game.status = SessionStatus.settled;
+    game.settledAt ??= DateTime.fromMillisecondsSinceEpoch(settledAtMs);
+  }
+  await repo.importSession(game, markSynced: markSynced);
   for (final e in links.entries) {
     await repo.linkAccount(e.key, e.value);
   }

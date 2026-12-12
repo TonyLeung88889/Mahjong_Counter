@@ -82,9 +82,9 @@ void main() {
       expect(find.textContaining('出銃包三家'), findsNothing);
       expect(find.textContaining('每馬加錢'), findsNothing);
       expect(find.textContaining('兩個數點讀'), findsNothing);
-      // \$10/\$20：出銃／自摸都俾大；中 0 馬 \$20；中 2 馬 \$60
+      // \$10/\$20：出銃／自摸都俾大；自摸先有馬，中 2 馬每家 \$60
       expect(find.textContaining('固定規則'), findsWidgets);
-      expect(find.textContaining('中2馬：出銃 \$60'), findsOneWidget);
+      expect(find.textContaining('自摸中2馬：每家 \$60'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

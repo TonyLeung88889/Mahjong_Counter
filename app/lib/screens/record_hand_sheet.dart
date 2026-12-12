@@ -35,15 +35,17 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
 
   RuleSet get _rules => widget.game.rules;
 
-  /// 跑馬仔：而家揀嘅中馬數，食糊者收幾多。
+  /// 跑馬仔：而家揀嘅中馬數，食糊者收幾多（自摸先有馬，出銃唔計馬）。
   String _paomaPreview() {
     final p = _rules.paoma;
     if (_selfDraw) {
       final each = p.selfDrawEach(_horses);
       return '三家各俾 \$$each，共 \$${each * 3}';
     }
-    final pay = p.discardPayout(_horses);
-    return p.discarderPaysAll ? '出銃包三家：俾 \$$pay' : '出銃者俾 \$$pay';
+    final pay = p.discardPayout(0);
+    return p.discarderPaysAll
+        ? '出銃唔計馬（包三家）：俾 \$$pay'
+        : '出銃唔計馬（自摸先有馬）：出銃者俾 \$$pay';
   }
 
   Future<void> _submit() async {
@@ -60,7 +62,7 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
             winnerIds: _winners.toList(),
             discarderId: _selfDraw ? null : _discarder,
             faan: _rules.isPaoma ? 0 : _faan,
-            horses: _rules.isPaoma ? _horses : 0,
+            horses: _rules.isPaoma && _selfDraw ? _horses : 0,
             baoPlayerId: _selfDraw && _bao ? _baoPlayer : null,
           );
     await widget.game.record(draft);
@@ -212,25 +214,41 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 ),
               const SizedBox(height: 12),
               if (_rules.isPaoma) ...[
-                Text(
-                  '3. 中馬：$_horses / ${_rules.paoma.horses} 隻（${_paomaPreview()}）',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (var n = 0; n <= _rules.paoma.horses; n++)
-                      ChoiceChip(
-                        label: Text(
-                          _selfDraw
-                              ? '$n 馬 每家\$${_rules.paoma.selfDrawEach(n)}'
-                              : '$n 馬 \$${_rules.paoma.discardPayout(n)}',
+                if (_selfDraw) ...[
+                  Text(
+                    '3. 中馬：$_horses / ${_rules.paoma.horses} 隻（${_paomaPreview()}）',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (var n = 0; n <= _rules.paoma.horses; n++)
+                        ChoiceChip(
+                          label: Text(
+                            '$n 馬 每家\$${_rules.paoma.selfDrawEach(n)}',
+                          ),
+                          selected: _horses == n,
+                          onSelected: (_) => setState(() => _horses = n),
                         ),
-                        selected: _horses == n,
-                        onSelected: (_) => setState(() => _horses = n),
-                      ),
-                  ],
-                ),
+                    ],
+                  ),
+                ] else ...[
+                  Container(
+                    key: const Key('paoma-discard-no-horses'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0x331C140E)),
+                    ),
+                    child: Text(
+                      '3. ${_paomaPreview()}',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ],
               ] else ...[
                 Text(
                   '3. 番數：$_faan（\$${widget.game.rules.payoutForFaan(_faan)}）',

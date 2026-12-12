@@ -304,6 +304,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await SyncService(repo, api).hydrateLocalSessions();
       } catch (_) {}
+      pending = await _safeCount();
       if (pending > 0) _schedule(healthyRecheck);
     }
     _notify();

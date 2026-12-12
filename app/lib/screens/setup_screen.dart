@@ -1217,11 +1217,12 @@ class _PaomaStakeState extends State<_PaomaStake> {
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.felt.withValues(alpha: 0.2)),
           ),
           child: Text(
             '固定規則：出銃、自摸每家都俾大（\$${r.stakeHigh}）\n'
-            '每中一隻馬：每個付錢嘅人多俾一個大（\$${r.perHorse}）\n'
-            '出銃 0 馬 \$${r.discardPayout(0)}；自摸每家 0 馬 \$${r.selfDrawEach(0)}',
+            '自摸先有馬（出銃唔計馬）：每中一馬每家多俾一個大（\$${r.perHorse}）\n'
+            '出銃 \$${r.discardPayout(0)}；自摸 0 馬每家 \$${r.selfDrawEach(0)}',
           ),
         ),
       ],
@@ -1274,7 +1275,7 @@ class _PaomaEditor extends StatelessWidget {
           ),
         ),
         Text(
-          '出銃／自摸固定俾大；每中一隻馬加一個大。槓同追豬跟注碼預設。',
+          '出銃／自摸固定俾大；自摸先有馬（每中一馬每家加一個大，出銃唔計馬）。槓同追豬跟注碼預設。',
           style: t.bodySmall,
         ),
         const SizedBox(height: 8),
@@ -1285,7 +1286,7 @@ class _PaomaEditor extends StatelessWidget {
             for (var n = 0; n <= r.horses; n++)
               Chip(
                 label: Text(
-                  '中$n馬：出銃 \$${r.discardPayout(n)} · 自摸每家 \$${r.selfDrawEach(n)}',
+                  '自摸中$n馬：每家 \$${r.selfDrawEach(n)}（共 \$${r.selfDrawEach(n) * 3}）',
                 ),
               ),
           ],

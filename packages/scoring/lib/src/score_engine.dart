@@ -49,7 +49,7 @@ class ScoreEngine {
       faan: draft.faan,
       baoPlayerId: draft.baoPlayerId,
       note: draft.note,
-      horses: rules.isPaoma ? draft.horses : 0,
+      horses: rules.isPaoma && draft.type == HandType.selfDraw ? draft.horses : 0,
       deltas: [
         for (final p in players)
           PlayerDelta(
@@ -84,7 +84,8 @@ class ScoreEngine {
       if (!ids.contains(id)) throw ScoreException('食糊者不在本局');
     }
     if (rules.isPaoma) {
-      if (draft.horses < 0 || draft.horses > rules.paoma.horses) {
+      if (draft.type == HandType.selfDraw &&
+          (draft.horses < 0 || draft.horses > rules.paoma.horses)) {
         throw ScoreException('中馬數要 0–${rules.paoma.horses}');
       }
     } else {
@@ -199,8 +200,9 @@ class ScoreEngine {
     for (final winner in draft.winnerIds) {
       bags[winner]!.hu += 1;
       if (rules.isPaoma) {
+        // 跑馬仔自摸先有馬：出銃唔計馬
         final payout = rules.paoma.discardPayoutFor(
-          draft.horses,
+          0,
           opponents: players.length - 1,
         );
         bags[discarder]!.amount -= payout;

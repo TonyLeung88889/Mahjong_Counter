@@ -188,14 +188,24 @@ void main() {
       }
     });
 
-    test('唔係整數就四捨五入到整蚊（.5 進位）', () {
+    test('雞糊（0番）自摸每家至少付 \$1、共收 \$3（唔會有人付 \$0）', () {
       const rules = RuleSet(capMoney: 128); // 雞糊 \$1
       expect(rules.payoutForFaan(0), 1);
-      expect(rules.selfDrawTotal(0), 2); // 1.5 → 2
-      expect(rules.selfDrawShare(0), 1); // round(2/3)=1
+      expect(rules.selfDrawTotal(0), 3);
+      expect(rules.selfDrawShare(0), 1);
+      final r = const ScoreEngine(rules).score(
+        index: 1,
+        players: four,
+        draft: const HandDraft(type: HandType.selfDraw, winnerIds: ['w'], faan: 0),
+      );
+      expectZeroSum(r);
+      expect(r.amountOf('w'), 3);
+      for (final id in ['e', 's', 'n']) {
+        expect(r.amountOf(id), -1);
+      }
       const r2 = RuleSet(capMoney: 128, selfDrawMultiplier: 1.2);
-      expect(r2.selfDrawTotal(0), 1); // 1.2 → 1
-      expect(r2.selfDrawShare(0), 0); // round(1/3)=0；引擎 1+0+0
+      expect(r2.selfDrawTotal(0), 3);
+      expect(r2.selfDrawShare(0), 1);
     });
 
     test('舊版 zimoRuleVersion=2：每家×倍數（歷史）', () {

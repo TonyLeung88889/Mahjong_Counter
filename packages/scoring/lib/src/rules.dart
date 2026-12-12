@@ -159,21 +159,24 @@ class RuleSet {
   }
 
   /// 自摸共收（贏家總共收到幾多）。
-  /// version≥3：round(出銃 × 倍數)；顯示上通常 = 每家×3。
-  /// 例：出銃 \$256 → 共收 \$384。
+  /// version≥3：round(出銃 × 倍數)；若出銃 > 0 則最少 \$3（三家各至少付 \$1，避免有人付 \$0）。
+  /// 例：出銃 \$256 → 共收 \$384；雞糊 \$1 → 共收 \$3（三家各 \$1）。
   int selfDrawTotal(int faan) {
     if (zimoRuleVersion >= 3) {
-      return (payoutForFaan(faan) * selfDrawMultiplier).round();
+      final base = payoutForFaan(faan);
+      final total = (base * selfDrawMultiplier).round();
+      if (base > 0 && total < 3) return 3;
+      return total;
     }
     return selfDrawShare(faan) * 3;
   }
 
   /// 自摸每家要付（顯示／炸糊一份）。
-  /// version≥3：round((出銃 × 倍數) / 3)＝「256×1.5/3」；引擎以共收摊输家保零和。
-  /// 例：出銃 \$256 → 每家 \$128。舊版：round(出銃 × 倍數)。
+  /// version≥3：round(自摸共收 / 3)＝「256×1.5/3」；引擎以共收摊输家保零和。
+  /// 例：出銃 \$256 → 每家 \$128；雞糊 \$1 → 每家 \$1。舊版：round(出銃 × 倍數)。
   int selfDrawShare(int faan) {
     if (zimoRuleVersion >= 3) {
-      return ((payoutForFaan(faan) * selfDrawMultiplier) / 3).round();
+      return (selfDrawTotal(faan) / 3).round();
     }
     return (payoutForFaan(faan) * selfDrawMultiplier).round();
   }

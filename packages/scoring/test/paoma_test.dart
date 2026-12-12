@@ -21,7 +21,7 @@ void expectZero(Iterable<PlayerDelta> ds) =>
 
 void main() {
   group('跑馬仔食糊', () {
-    test('出銃：出銃者一家俾大數 + 每馬 × 中馬', () {
+    test('出銃：自摸先有馬，出銃唔計馬（只俾大數）', () {
       final s = paoma();
       final h = s.record(const HandDraft(
         type: HandType.discard,
@@ -30,10 +30,10 @@ void main() {
         horses: 2,
       ));
       expectZero(h.deltas);
-      expect(h.amountOf('a'), 60); // 大數 20 + 20×2
-      expect(h.amountOf('b'), -60);
+      expect(h.amountOf('a'), 20); // 出銃唔計馬，只俾大數 20
+      expect(h.amountOf('b'), -20);
       expect(h.amountOf('c'), 0);
-      expect(h.horses, 2);
+      expect(h.horses, 0);
     });
 
     test('自摸：三家各俾一份', () {
@@ -63,12 +63,12 @@ void main() {
       expect(d.amountOf('d'), -20);
     });
 
-    test('馬倍數模式：每中一隻馬多一份', () {
+    test('馬倍數模式：自摸每中一隻馬多一份；出銃唔計馬', () {
       const r = PaomaRules(horseMode: HorseMode.multiply, stake: 10);
       expect(r.selfDrawEach(0), 20);
       expect(r.selfDrawEach(3), 80);
       expect(r.selfDrawEach(99), 100); // 唔會多過翻馬數（4）
-      expect(r.discardPayout(1), 40); // 大數 20 × 2
+      expect(r.discardPayout(1), 20); // 出銃唔計馬，只俾大數 20
       final s = paoma(r);
       final h = s.record(const HandDraft(
         type: HandType.selfDraw,
@@ -79,7 +79,7 @@ void main() {
       expectZero(h.deltas);
     });
 
-    test('出銃包三家', () {
+    test('出銃包三家（唔計馬）', () {
       final s = paoma(const PaomaRules(discarderPaysAll: true));
       final h = s.record(const HandDraft(
         type: HandType.discard,
@@ -87,8 +87,8 @@ void main() {
         discarderId: 'd',
         horses: 1,
       ));
-      expect(h.amountOf('d'), -120); // 自摸每家 40 × 3
-      expect(h.amountOf('a'), 120);
+      expect(h.amountOf('d'), -60); // 自摸 0 馬每家 20 × 3
+      expect(h.amountOf('a'), 60);
       expectZero(h.deltas);
     });
 
@@ -276,10 +276,9 @@ void main() {
       expect([inv.discardShare, inv.selfDrawShare], [10, 20]);
     });
 
-    test('麻雀數簿 5/10 算例：埋單 阿強 +10、阿芬 −10', () {
-      // 出銃者付 10；自摸三家各付 5；每中一馬每個付錢嘅人多付 5；
+    test('麻雀數簿 5/10 算例（自摸先有馬）：埋單 阿明 +10、阿強 +10、阿芬 −20', () {
+      // 出銃者付 10（唔計馬）；自摸三家各付 5 + 每馬 5；
       // 暗槓三家各付 5；大明槓（放槓）由打出嘅人付 10。
-      // 數簿例用舊讀法（出銃大／自摸細、每馬＝底）；新開枱預設唔係呢套。
       final r = PaomaRules.forStake(5).copyWith(
         reading: StakeReading.discardHigh,
         perHorse: 5,
@@ -307,13 +306,13 @@ void main() {
           winnerIds: ['fan'],
           discarderId: 'ming',
           horses: 2));
-      expect(h3.amountOf('ming'), -20);
+      expect(h3.amountOf('ming'), -10); // 出銃唔計馬
       s.record(const HandDraft(type: HandType.draw, winnerIds: []));
       s.recordExtra(
           kind: ExtraKind.kongDiscard, actorId: 'ming', fromId: 'keung');
       s.record(const HandDraft(
           type: HandType.selfDraw, winnerIds: ['ming'], horses: 0));
-      expect(s.nets(), {'ming': 0, 'fan': -10, 'keung': 10, 'ling': 0});
+      expect(s.nets(), {'ming': 10, 'fan': -20, 'keung': 10, 'ling': 0});
     });
   });
 

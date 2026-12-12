@@ -300,9 +300,11 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                       ),
                     ),
                     Text(
-                      remote != null
-                          ? '@${remote.username}'
-                          : (_accountId != null ? 'Mac Mini 帳號' : '本機牌友'),
+                      (_username != null && _username!.isNotEmpty)
+                          ? '@$_username'
+                          : ((remote != null && remote.username.isNotEmpty)
+                              ? '@${remote.username}'
+                              : (_accountId != null ? 'Mac Mini 帳號' : '本機牌友')),
                       style: const TextStyle(color: Color(0x991C140E)),
                     ),
                   ],
@@ -428,6 +430,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         _relation = FriendRelation.none;
         _relationBusy = false;
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已取消好友邀請')),
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _relationBusy = false);

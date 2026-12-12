@@ -364,8 +364,8 @@ void main() {
             find.byKey(const Key('login-identifier')), ' ming@example.com ');
         await tester.enterText(
             find.byKey(const Key('login-password')), 'pass1234');
-        await tester.tap(find.text('記住我'));
-        await tester.pump();
+        // 記住我預設已勾選，唔需要再點（再點會取消勾選）
+        expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
         await tester.tap(find.byKey(const Key('login-submit')));
         await _settle(tester);
 

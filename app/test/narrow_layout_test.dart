@@ -109,6 +109,10 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfiNoIsolate;
+  });
   for (final k in [1.0, 1.3]) {
     group('字 ${k}x', () {
       setUp(() => scale = k);
@@ -119,10 +123,6 @@ void main() {
 
 void _cases() {
   late String liveId;
-  setUpAll(() {
-    sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfiNoIsolate;
-  });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     api = ApiClient();

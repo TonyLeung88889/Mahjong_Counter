@@ -102,6 +102,37 @@ class PokerConfig {
         PokerAnteMode.everyone => ante,
       };
 
+  PokerConfig copyWith({
+    PokerMode? mode,
+    PokerVariant? variant,
+    int? buyInChips,
+    int? buyInMoneyCents,
+    int? buyInMoney,
+    int? smallBlind,
+    int? bigBlind,
+    int? ante,
+    PokerAnteMode? anteMode,
+    bool? straddleEnabled,
+    bool? allowRebuy,
+    String? currency,
+    int? moneyPrecision,
+  }) =>
+      PokerConfig(
+        mode: mode ?? this.mode,
+        variant: variant ?? this.variant,
+        buyInChips: buyInChips ?? this.buyInChips,
+        buyInMoneyCents: buyInMoneyCents ??
+            (buyInMoney != null ? buyInMoney * 100 : this.buyInMoneyCents),
+        smallBlind: smallBlind ?? this.smallBlind,
+        bigBlind: bigBlind ?? this.bigBlind,
+        ante: ante ?? this.ante,
+        anteMode: anteMode ?? this.anteMode,
+        straddleEnabled: straddleEnabled ?? this.straddleEnabled,
+        allowRebuy: allowRebuy ?? this.allowRebuy,
+        currency: currency ?? this.currency,
+        moneyPrecision: moneyPrecision ?? this.moneyPrecision,
+      );
+
   Map<String, dynamic> toJson() => {
         'mode': mode == PokerMode.chips ? 'chips' : 'no_chips',
         'variant': 'texas_holdem',

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../auth/auth_errors.dart';
 import '../auth/social_sign_in.dart';
@@ -34,8 +35,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _url = TextEditingController();
   bool _register = false;
 
-  /// 記住我：剔咗就喺加密存放記低帳號密碼，登出後再開會自動填返。
-  bool _remember = false;
+  /// 記住我：預設開啟，支援系統密碼管理員（Google／Apple 密碼）自動儲存同生物辨識填入。
+  bool _remember = true;
   bool _busy = false;
   String? _error;
   late final SocialSignIn _social = widget.social ?? PlatformSocialSignIn();
@@ -51,8 +52,8 @@ class _LoginScreenState extends State<LoginScreen> {
     final r = await widget.api.rememberedLogin();
     if (!mounted) return;
     setState(() {
-      _remember = r.remember;
       if (r.remember) {
+        _remember = true;
         _user.text = r.username ?? '';
         _pass.text = r.password ?? '';
       }
@@ -137,6 +138,7 @@ class _LoginScreenState extends State<LoginScreen> {
           username: username,
           password: _pass.text,
         );
+        TextInput.finishAutofillContext(shouldSave: _remember);
         if (!mounted) return;
         // 註冊完即刻入驗證碼（唔驗證都可以先用本機）
         await Navigator.of(context).push<bool>(
@@ -153,6 +155,7 @@ class _LoginScreenState extends State<LoginScreen> {
           password: _pass.text,
           remember: _remember,
         );
+        TextInput.finishAutofillContext(shouldSave: _remember);
         // 舊帳號未有電郵：先加電郵驗證（可以返回，本機照用）
         if (mounted && widget.api.needsEmailVerification) {
           await ensureVerifiedEmail(context, widget.api);
@@ -237,54 +240,74 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           const SizedBox(height: 12),
           PaperCard(
-            child: Column(
-              children: [
-                TextField(
-                  key: const Key('login-identifier'),
-                  controller: _user,
-                  keyboardType: _register
-                      ? TextInputType.text
-                      : TextInputType.emailAddress,
-                  decoration: InputDecoration(
-                    labelText: _register ? '用戶名（顯示用 @）' : 'Email',
-                    helperText: _register ? '3 字以上，只限英文、數字同底線' : null,
-                  ),
-                  textInputAction: TextInputAction.next,
-                ),
-                if (_register) ...[
+            child: AutofillGroup(
+              child: Column(
+                children: [
                   TextField(
-                    key: const Key('register-email'),
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(labelText: '電郵'),
+                    key: const Key('login-identifier'),
+                    controller: _user,
+                    keyboardType: _register
+                        ? TextInputType.text
+                        : TextInputType.emailAddress,
+                    autofillHints: _register
+                        ? const [AutofillHints.newUsername]
+                        : const [AutofillHints.email, AutofillHints.username],
+                    decoration: InputDecoration(
+                      labelText: _register ? '用戶名（顯示用 @）' : 'Email',
+                      hintText: _register ? null : 'Email 或用戶名',
+                      helperText: _register ? '3 字以上，只限英文、數字同底線' : null,
+                    ),
                     textInputAction: TextInputAction.next,
                   ),
+                  const SizedBox(height: 10),
+                  if (_register) ...[
+                    TextField(
+                      key: const Key('register-email'),
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(labelText: '電郵'),
+                      textInputAction: TextInputAction.next,
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('register-display-name'),
+                      controller: _name,
+                      autofillHints: const [AutofillHints.name],
+                      decoration: const InputDecoration(labelText: '顯示名稱'),
+                      textInputAction: TextInputAction.next,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
-                    key: const Key('register-display-name'),
-                    controller: _name,
-                    decoration: const InputDecoration(labelText: '顯示名稱'),
+                    key: const Key('login-password'),
+                    controller: _pass,
+                    obscureText: true,
+                    autofillHints: _register
+                        ? const [AutofillHints.newPassword]
+                        : const [AutofillHints.password],
+                    decoration: const InputDecoration(labelText: '密碼'),
+                    onSubmitted: (_) => _go(),
+                  ),
+                  const SizedBox(height: 4),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _remember,
+                    title: const Text('記住我'),
+                    subtitle: const Text(
+                      '支援 Google 密碼管理員／Apple 密碼儲存，登入可用 Face ID／Touch ID／指紋自動填入',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onChanged: (v) async {
+                      final on = v ?? false;
+                      setState(() => _remember = on);
+                      // 唔剔即刻清走已記低嘅資料
+                      if (!on) await widget.api.setRemembered(false);
+                    },
                   ),
                 ],
-                TextField(
-                  key: const Key('login-password'),
-                  controller: _pass,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: '密碼'),
-                  onSubmitted: (_) => _go(),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  value: _remember,
-                  title: const Text('記住我'),
-                  onChanged: (v) async {
-                    final on = v ?? false;
-                    setState(() => _remember = on);
-                    // 唔剔即刻清走已記低嘅資料
-                    if (!on) await widget.api.setRemembered(false);
-                  },
-                ),
-              ],
+              ),
             ),
           ),
           if (_error != null)

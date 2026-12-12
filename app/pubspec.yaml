@@ -9,6 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  cupertino_icons: ^1.0.8
   scoring:
     path: ../packages/scoring
   sqflite: ^2.4.1

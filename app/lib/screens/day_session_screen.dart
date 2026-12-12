@@ -1,26 +1,35 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:scoring/scoring.dart';
 
 import '../data/day_session_repository.dart';
 import '../data/game_repository.dart';
+import '../data/models.dart';
 import '../main.dart';
 import '../net/api_client.dart';
 import '../state/game_controller.dart';
+import '../stats/play_style.dart';
+import '../stats/session_stats.dart';
 import '../sync/sync_controller.dart';
 import '../theme.dart';
 import '../widgets/confirm_delete.dart';
 import '../widgets/legal_notice.dart';
 import '../widgets/mahjong_cross_layout.dart';
+import '../widgets/play_style_card.dart';
+import '../widgets/rules_preset_picker.dart';
 import '../widgets/sync_status.dart';
+import '../widgets/technical_analysis_view.dart';
 import 'poker_table_screen.dart';
 import 'table_screen.dart';
 import 'technical_analysis_screen.dart';
 
 /// 全日局總覽與控制頁：
 /// - 顯示所屬好友圈子與雲端同步狀態（[SyncStatusChip]）
+/// - 支援喺全日局內隨時修改清章／跑馬仔／德州撲克規則，並套用已存快捷玩法或圈子共享快捷
 /// - 一鍵開「清章 / 跑馬仔 / 德州撲克」新場（麻雀開新場前可用十字型自由選角與調換東南西北座位）
-/// - 支援刪除單場子牌局或整個全日局（可選連同子場一併刪除並同步 tombstone）
+/// - 每場子牌局同全日局總覽均可檢視個人 Profile 風格分析（[PlayStyleCard]）與技術分析（[TechnicalAnalysisView]）
 /// - 結算全日局時自動找數所有未結子場，寫入個人檔戰績、好友對帳、圈子帳本與雲端同步
 class DaySessionScreen extends StatefulWidget {
   const DaySessionScreen({
@@ -43,6 +52,9 @@ class DaySessionScreen extends StatefulWidget {
 class _DaySessionScreenState extends State<DaySessionScreen> {
   DaySession? _day;
   String? _groupName;
+  String? _meId;
+  List<SavedRulesPreset> _presets = [];
+  List<RulesPreset> _guildPresets = [];
   bool _loading = true;
   bool _busy = false;
 
@@ -54,7 +66,10 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
 
   Future<void> _reload() async {
     final loaded = await widget.dayRepo.load(widget.dayId);
+    final presets = await widget.gameRepo.listRulesPresets();
+    final meId = await widget.gameRepo.mePlayerId();
     String? groupName;
+    final guildPresets = <RulesPreset>[];
     if (loaded?.groupId != null) {
       final groups = await widget.gameRepo.allGroups();
       groupName = groups
@@ -62,11 +77,42 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
               .map((g) => g.name)
               .firstOrNull ??
           '已刪除圈子';
+      if (widget.api != null && widget.api!.me != null) {
+        try {
+          final rawList = await widget.api!.listGroupPresets(loaded!.groupId!);
+          for (final p in rawList) {
+            if (p['deletedAt'] != null) continue;
+            try {
+              final raw = p['rulesJson'];
+              final map = raw is String
+                  ? jsonDecode(raw) as Map<String, dynamic>
+                  : raw as Map<String, dynamic>;
+              final rule = RuleSet.fromJson(map);
+              final name = (p['name'] as String?)?.trim();
+              guildPresets.add(
+                RulesPreset(
+                  name != null && name.isNotEmpty
+                      ? name
+                      : rulesPresetLabel(rule),
+                  rule,
+                ),
+              );
+            } on Object {
+              // ignore malformed
+            }
+          }
+        } on ApiException {
+          // offline
+        }
+      }
     }
     if (!mounted) return;
     setState(() {
       _day = loaded;
       _groupName = groupName;
+      _meId = meId;
+      _presets = presets;
+      _guildPresets = guildPresets;
       _loading = false;
     });
   }
@@ -76,12 +122,60 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     SyncScope.read(context)?.kick().ignore();
   }
 
+  List<RulesPreset> _allExtraPresets() => [
+        for (final gp in _guildPresets) gp,
+        for (final p in _presets) RulesPreset(p.name, p.rules),
+      ];
+
+  Future<void> _editModeRules(GameMode mode) async {
+    final day = _day;
+    if (day == null || day.isSettled) return;
+    final modeTitle = switch (mode) {
+      GameMode.hongKong => '修改清章規則',
+      GameMode.paoma => '修改跑馬仔規則',
+      GameMode.poker => '修改德州撲克規則',
+    };
+    final (updated, _) = await showRulesPresetDialog(
+      context,
+      initial: day.defaultRulesFor(mode),
+      lockedMode: mode,
+      extraPresets: _allExtraPresets(),
+      title: modeTitle,
+      allowClear: false,
+      saveLabel: '儲存設定',
+    );
+    if (updated == null || !mounted) return;
+    await _saveRuleUpdate(updated);
+  }
+
+  Future<void> _saveRuleUpdate(RuleSet rule) async {
+    final day = _day;
+    if (day == null) return;
+    await widget.dayRepo.updateRules(
+      day.id,
+      hkRules: rule.mode == GameMode.hongKong ? rule : null,
+      paomaRules: rule.mode == GameMode.paoma ? rule : null,
+      pokerRules: rule.mode == GameMode.poker ? rule : null,
+    );
+    await _reload();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已更新玩法設定：${rulesPresetLabel(rule)}'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _startGame(GameMode mode) async {
     final day = _day;
     if (day == null || day.isSettled || _busy) return;
 
     // 防止伺服器「一人一場」(409 IN_LIVE_GAME) 衝突：開新場前先自動找數全日局內未完嘅上一場。
-    final unsettled = [for (final g in day.games) if (!g.isSettled) g];
+    final unsettled = [
+      for (final g in day.games)
+        if (!g.isSettled) g
+    ];
     if (unsettled.isNotEmpty) {
       final ok = await showDialog<bool>(
         context: context,
@@ -237,6 +331,129 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     );
   }
 
+  /// 將單場 [GameSession] 轉成 [SessionRecord]，用嚟計個人 Profile 風格分析（[PlayStyleCard]）。
+  SessionRecord _recordFromSession(GameSession s) {
+    final nets = s.nets();
+    final standings = s.standings();
+    final dealer = s.rules.isPoker
+        ? (dealerHands: const <String, int>{}, dealerWins: const <String, int>{})
+        : reconstructDealerStats(
+            seatIds: [for (final p in s.initialPlayers) p.id],
+            hands: [
+              for (final h in s.hands) h.winnerIds,
+            ],
+            swaps: [
+              for (final w in s.swaps)
+                (
+                  afterHand: w.afterHand,
+                  seat: w.seat,
+                  outId: w.outgoing.id,
+                  inId: w.incoming.id,
+                ),
+            ],
+          );
+    return SessionRecord(
+      id: s.id,
+      title: s.title,
+      groupId: s.groupId,
+      startedAt: s.startedAt,
+      settledAt: s.settledAt,
+      mode: s.rules.mode,
+      handCount: s.hands.length,
+      live: !s.isSettled,
+      nets: nets,
+      names: {for (final p in s.participants) p.id: p.name},
+      counts: {
+        for (final p in s.participants)
+          p.id: PlayerCounts(
+            hu: standings[p.id]?.hu ?? 0,
+            zimo: standings[p.id]?.zimo ?? 0,
+            chong: standings[p.id]?.chong ?? 0,
+            dealerHands: dealer.dealerHands[p.id] ?? 0,
+            dealerWins: dealer.dealerWins[p.id] ?? 0,
+          ),
+      },
+    );
+  }
+
+  /// 單場「個人 Profile 分析 ＋ 技術分析」BottomSheet。
+  Future<void> _showGameAnalytics(GameSession game) async {
+    final participants = game.participants;
+    if (participants.isEmpty) return;
+    var selectedPlayerId =
+        (_meId != null && participants.any((p) => p.id == _meId))
+            ? _meId!
+            : participants.first.id;
+    final record = _recordFromSession(game);
+    final techReport = analyzeSessions([game]);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final playerName = participants
+              .firstWhere(
+                (p) => p.id == selectedPlayerId,
+                orElse: () => participants.first,
+              )
+              .name;
+          final playStyle = playStyleOf(selectedPlayerId, [record]);
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.85,
+            maxChildSize: 0.95,
+            minChildSize: 0.5,
+            builder: (ctx, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+              children: [
+                Text(
+                  '${game.title} · 個人分析',
+                  style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final p in participants)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(p.name),
+                            selected: p.id == selectedPlayerId,
+                            onSelected: (_) =>
+                                setSheet(() => selectedPlayerId = p.id),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                PlayStyleCard(
+                  stats: playStyle,
+                  title: '$playerName · 本局打法風格',
+                  isPoker: game.rules.isPoker,
+                ),
+                const SizedBox(height: 12),
+                TechnicalAnalysisView(
+                  report: techReport,
+                  initialPlayerId: selectedPlayerId,
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _openGame(GameSession session) async {
     final full = await widget.gameRepo.loadSession(session.id);
     if (full == null || !mounted) return;
@@ -369,6 +586,13 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     final transfers = day.combinedSettlement();
     final sortedPlayers = List<Player>.of(day.allParticipants)
       ..sort((a, b) => (nets[b.id] ?? 0).compareTo(nets[a.id] ?? 0));
+    final dayRecords = [for (final g in day.games) _recordFromSession(g)];
+    final profilePlayerId =
+        (_meId != null && day.allParticipants.any((p) => p.id == _meId))
+            ? _meId!
+            : (day.allParticipants.isNotEmpty
+                ? day.allParticipants.first.id
+                : null);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -401,26 +625,97 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
             runSpacing: 8,
             children: [
               if (day.enabledModes.contains(GameMode.hongKong))
-                FilledButton.tonalIcon(
+                ElevatedButton.icon(
                   onPressed: () => _startGame(GameMode.hongKong),
                   icon: const Icon(Icons.grid_view),
                   label: const Text('開清章'),
                 ),
               if (day.enabledModes.contains(GameMode.paoma))
-                FilledButton.tonalIcon(
+                ElevatedButton.icon(
                   onPressed: () => _startGame(GameMode.paoma),
                   icon: const Icon(Icons.bolt),
                   label: const Text('開跑馬仔'),
                 ),
               if (day.enabledModes.contains(GameMode.poker))
-                FilledButton.tonalIcon(
+                ElevatedButton.icon(
                   onPressed: () => _startGame(GameMode.poker),
                   icon: const Icon(Icons.style),
                   label: const Text('開德州撲克'),
                 ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          Card(
+            child: ExpansionTile(
+              key: const Key('day-rules-settings'),
+              initiallyExpanded: false,
+              title: const Text(
+                '各玩法規則設定（可隨時改／套用快捷）',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              subtitle: Text(
+                [
+                  if (day.enabledModes.contains(GameMode.hongKong))
+                    rulesPresetLabel(day.hkRules),
+                  if (day.enabledModes.contains(GameMode.paoma))
+                    rulesPresetLabel(day.paomaRules),
+                  if (day.enabledModes.contains(GameMode.poker))
+                    rulesPresetLabel(day.pokerRules),
+                ].join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              children: [
+                if (_presets.isNotEmpty || _guildPresets.isNotEmpty) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final gp in _guildPresets)
+                          ActionChip(
+                            avatar: const Icon(Icons.groups_outlined, size: 16),
+                            label: Text(gp.label),
+                            onPressed: () => _saveRuleUpdate(gp.rules),
+                          ),
+                        for (final p in _presets)
+                          ActionChip(
+                            avatar: const Icon(Icons.star_outline, size: 16),
+                            label: Text(p.name),
+                            onPressed: () => _saveRuleUpdate(p.rules),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                for (final mode in day.enabledModes)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            rulesPresetLabel(day.defaultRulesFor(mode)),
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: Key('day-edit-rule-${mode.name}'),
+                          onPressed: () => _editModeRules(mode),
+                          icon: const Icon(Icons.tune, size: 16),
+                          label: const Text('修改'),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
         ],
         Card(
           child: Padding(
@@ -442,7 +737,9 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                       children: [
                         Expanded(child: Text(p.name)),
                         Text(
-                          (nets[p.id] ?? 0) >= 0 ? '+${nets[p.id] ?? 0}' : '${nets[p.id] ?? 0}',
+                          (nets[p.id] ?? 0) >= 0
+                              ? '+${nets[p.id] ?? 0}'
+                              : '${nets[p.id] ?? 0}',
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
                             color: (nets[p.id] ?? 0) >= 0
@@ -457,6 +754,15 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
             ),
           ),
         ),
+        if (day.games.isNotEmpty && profilePlayerId != null) ...[
+          const SizedBox(height: 12),
+          PlayStyleCard(
+            stats: playStyleOf(profilePlayerId, dayRecords),
+            title:
+                '${day.allParticipants.firstWhere((p) => p.id == profilePlayerId, orElse: () => day.allParticipants.first).name} · 全日個人風格分析',
+            isPoker: day.games.every((g) => g.rules.isPoker),
+          ),
+        ],
         const SizedBox(height: 12),
         Card(
           child: Padding(
@@ -543,13 +849,30 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
               },
               child: Card(
                 child: ListTile(
-                  title: Text(g.title),
+                  title: Text(
+                    g.title,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
                   subtitle: Text(
-                    '${g.hands.length} 鋪 · ${g.isSettled ? '已找數' : '進行中'}',
+                    '${rulesPresetLabel(g.rules)} · ${g.hands.length} 鋪 · ${g.isSettled ? '已找數' : '進行中'}',
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      OutlinedButton.icon(
+                        key: Key('day-game-analytics-${g.id}'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: () => _showGameAnalytics(g),
+                        icon: const Icon(Icons.insights_outlined, size: 16),
+                        label: const Text('分析', style: TextStyle(fontSize: 12)),
+                      ),
+                      const SizedBox(width: 4),
                       IconButton(
                         tooltip: '刪除此場',
                         icon: const Icon(
@@ -558,7 +881,6 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                         ),
                         onPressed: () => _deleteChildGame(g),
                       ),
-                      const Icon(Icons.chevron_right),
                     ],
                   ),
                   onTap: () => _openGame(g),

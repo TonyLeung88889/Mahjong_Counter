@@ -31,20 +31,42 @@ class SyncStatusChip extends StatelessWidget {
     }
     final (icon, label) = syncStatusLabel(sync.state, sync.pending);
     final syncing = sync.state == SyncState.syncing;
+    final hasPending = sync.pending > 0;
     return Semantics(
       button: true,
       label: '$label，撳一下即刻同步',
       child: ActionChip(
         key: const Key('sync-chip'),
         visualDensity: VisualDensity.compact,
+        backgroundColor: hasPending
+            ? AppColors.lacquer.withValues(alpha: 0.12)
+            : Colors.white,
+        side: BorderSide(
+          color: hasPending
+              ? AppColors.lacquer
+              : AppColors.felt.withValues(alpha: 0.5),
+          width: hasPending ? 1.4 : 1.2,
+        ),
         avatar: syncing
             ? const SizedBox.square(
                 key: busySpinnerKey,
                 dimension: 14,
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
-            : Icon(icon, size: 16, color: AppColors.felt),
-        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            : Icon(
+                icon,
+                size: 16,
+                color: hasPending ? AppColors.lacquer : AppColors.felt,
+              ),
+        label: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: hasPending ? AppColors.lacquerDark : AppColors.ink,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         tooltip: '同步',
         onPressed: syncing
             ? null

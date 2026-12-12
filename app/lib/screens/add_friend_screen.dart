@@ -208,6 +208,11 @@ class AddFriendScreenState extends State<AddFriendScreen> {
       });
   void _cancel(RemoteUser u) => _act(u, () async {
         await api.cancelFriendRequest(u.id);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已取消對 ${u.displayName} 嘅好友邀請')),
+          );
+        }
         return FriendRelation.none;
       });
 
@@ -611,10 +616,13 @@ class _RelationButton extends StatelessWidget {
           onPressed: busy ? null : withHaptic(onAccept),
           child: label('接受'),
         ),
-      FriendRelation.outgoing => OutlinedButton(
-          style: outlined,
-          onPressed: busy ? null : onCancel,
-          child: label('已送出'),
+      FriendRelation.outgoing => Tooltip(
+          message: '撳一下取消邀請',
+          child: OutlinedButton(
+            style: outlined,
+            onPressed: busy ? null : onCancel,
+            child: label('已送出'),
+          ),
         ),
       FriendRelation.friend => OutlinedButton(
           style: outlined,

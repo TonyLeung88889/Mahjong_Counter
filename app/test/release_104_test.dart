@@ -492,7 +492,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('busy-a:acc1')).last);
         await tester.pump();
         expect(picked, isNull);
-        await tester.tap(find.text('客人').last);
+        await tester.tap(find.widgetWithText(ChoiceChip, '客人').last);
         expect(picked?.name, '客人');
         expect(tester.takeException(), isNull);
       });

@@ -59,16 +59,37 @@ class PickerFilterBar extends StatelessWidget {
             child: Row(
               children: [
                 ChoiceChip(
-                  label: const Text('全部'),
+                  label: Text(
+                    '全部',
+                    style: TextStyle(
+                      color:
+                          filterGroupId == null ? Colors.white : AppColors.ink,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                   selected: filterGroupId == null,
+                  selectedColor: AppColors.lacquer,
+                  backgroundColor: Colors.white,
+                  checkmarkColor: Colors.white,
                   visualDensity: VisualDensity.compact,
                   onSelected: (_) => onFilter(null),
                 ),
                 for (final g in groups) ...[
                   const SizedBox(width: 6),
                   ChoiceChip(
-                    label: Text(g.name),
+                    label: Text(
+                      g.name,
+                      style: TextStyle(
+                        color: filterGroupId == g.id
+                            ? Colors.white
+                            : AppColors.ink,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     selected: filterGroupId == g.id,
+                    selectedColor: AppColors.lacquer,
+                    backgroundColor: Colors.white,
+                    checkmarkColor: Colors.white,
                     visualDensity: VisualDensity.compact,
                     onSelected: (v) => onFilter(v ? g.id : null),
                   ),

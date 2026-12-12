@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../theme.dart';
 import '../widgets/avatar.dart';
 import '../widgets/legal_notice.dart';
 import '../widgets/player_picker.dart';
+import '../widgets/rules_preset_picker.dart';
 import 'day_session_screen.dart';
 import 'friends_screen.dart';
 import 'login_screen.dart';
@@ -21,7 +23,7 @@ import 'login_screen.dart';
 /// 開設「全日局」頁面：
 /// - 共用 [CandidateLoader] 與 `rankCandidates`，支援揀「自己」、好友、圈子（好友群組）、本機玩家或輸入臨時名
 /// - 揀選圈子後可「一鍵帶入圈子成員」，並自動繼承圈子預設規則與寫入圈子對帳
-/// - 內置防重複帳號、牌局中（busy）檢查與輸入消毒
+/// - 支援在全日局內自訂清章／跑馬仔／德州撲克規則，及直接套用已儲存的快捷玩法或圈子共享快捷
 class DaySessionSetupScreen extends StatefulWidget {
   const DaySessionSetupScreen({
     super.key,
@@ -48,6 +50,8 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       CandidateLoader(widget.gameRepo, widget.api);
 
   List<SavedGroup> _groups = [];
+  List<SavedRulesPreset> _presets = [];
+  List<RulesPreset> _guildPresets = [];
   String? _groupId;
   RosterData? _roster;
   List<Candidate> _candidates = [];
@@ -79,16 +83,16 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
   }
 
   Future<void> _loadRoster() async {
-    // 建立全日局名單本身唔會佔用即時座位（開子場先檢查），避免有未完單場時鎖死自己或牌友。
     final roster = await _loader.loadAll(checkBusy: false);
+    final presets = await widget.gameRepo.listRulesPresets();
     final meId = await widget.gameRepo.mePlayerId();
     if (!mounted) return;
     setState(() {
       _roster = roster;
       _groups = roster.groups;
+      _presets = presets;
       _candidates = roster.candidates;
       _loading = false;
-      // 預設東位為「自己」（已登入帳號優先，否則本機我）；其餘留空由用家揀好友或圈子成員。
       final self = roster.candidates.where((c) => c.self).firstOrNull;
       final me =
           self ?? roster.candidates.where((c) => c.playerId == meId).firstOrNull;
@@ -127,25 +131,103 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     });
   }
 
-  /// 揀選圈子：自動套用該圈子嘅預設規則（對應清章／跑馬仔／德州），並同步篩選同圈優先。
+  void _applyRuleForMode(RuleSet rule) {
+    switch (rule.mode) {
+      case GameMode.hongKong:
+        _hkEnabled = true;
+        _hkRules = rule;
+      case GameMode.paoma:
+        _paomaEnabled = true;
+        _paomaRules = rule;
+      case GameMode.poker:
+        _pokerEnabled = true;
+        _pokerRules = rule;
+    }
+  }
+
+  /// 揀選圈子：自動套用該圈子嘅預設規則（及載入圈子共享快捷），並同步篩選同圈優先。
   Future<void> _selectGroup(String? gid) async {
     setState(() {
       _groupId = gid;
       _filterGroupId = gid;
+      if (gid == null) _guildPresets = [];
     });
     if (gid == null) return;
     final defaultRule = await widget.gameRepo.defaultRulesFor(gid);
-    if (defaultRule == null || !mounted) return;
+    final guildPresets = <RulesPreset>[];
+    if (widget.api != null && widget.api!.me != null) {
+      try {
+        final rawList = await widget.api!.listGroupPresets(gid);
+        for (final p in rawList) {
+          if (p['deletedAt'] != null) continue;
+          try {
+            final raw = p['rulesJson'];
+            final map = raw is String
+                ? jsonDecode(raw) as Map<String, dynamic>
+                : raw as Map<String, dynamic>;
+            final rule = RuleSet.fromJson(map);
+            final name = (p['name'] as String?)?.trim();
+            guildPresets.add(
+              RulesPreset(
+                name != null && name.isNotEmpty ? name : rulesPresetLabel(rule),
+                rule,
+              ),
+            );
+          } on Object {
+            // ignore malformed preset
+          }
+        }
+      } on ApiException {
+        // ignore offline
+      }
+    }
+    if (!mounted) return;
     setState(() {
-      switch (defaultRule.mode) {
-        case GameMode.hongKong:
-          _hkRules = defaultRule;
-        case GameMode.paoma:
-          _paomaRules = defaultRule;
-        case GameMode.poker:
-          _pokerRules = defaultRule;
+      _guildPresets = guildPresets;
+      // 如果圈子有共享快捷，先按模式套用；再以圈子「預設玩法」為最優先。
+      for (final gp in guildPresets) {
+        switch (gp.rules.mode) {
+          case GameMode.hongKong:
+            _hkRules = gp.rules;
+          case GameMode.paoma:
+            _paomaRules = gp.rules;
+          case GameMode.poker:
+            _pokerRules = gp.rules;
+        }
+      }
+      if (defaultRule != null) {
+        _applyRuleForMode(defaultRule);
       }
     });
+  }
+
+  List<RulesPreset> _allExtraPresets() => [
+        for (final gp in _guildPresets) gp,
+        for (final p in _presets) RulesPreset(p.name, p.rules),
+      ];
+
+  Future<void> _editModeRules(GameMode mode) async {
+    final current = switch (mode) {
+      GameMode.hongKong => _hkRules,
+      GameMode.paoma => _paomaRules,
+      GameMode.poker => _pokerRules,
+    };
+    final modeTitle = switch (mode) {
+      GameMode.hongKong => '清章規則設定',
+      GameMode.paoma => '跑馬仔規則設定',
+      GameMode.poker => '德州撲克規則設定',
+    };
+    final (updated, _) = await showRulesPresetDialog(
+      context,
+      initial: current,
+      lockedMode: mode,
+      extraPresets: _allExtraPresets(),
+      title: modeTitle,
+      allowClear: false,
+      saveLabel: '套用',
+    );
+    if (updated == null || !mounted) return;
+    setState(() => _applyRuleForMode(updated));
   }
 
   /// 一鍵帶入所選圈子成員（保留自己喺首位，最多 9 人；唔會清空其餘已填座位）。
@@ -183,7 +265,6 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
   }
 
   void _pick(int seat, Candidate c) {
-    // 同一人／帳號只可坐一個位；已坐就對調。
     for (var from = 0; from < _picked.length; from++) {
       if (from == seat) continue;
       final existing = _picked[from];
@@ -313,7 +394,6 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       for (var i = 0; i < names.length; i++) {
         players.add(await _loader.materialize(chosen[i], names[i]));
       }
-      // 枱主冇坐落枱都照記錄「我」，避免雲端同步錯配帳號。
       final self = _candidates.where((c) => c.self).firstOrNull;
       if (self != null && !chosen.any((c) => c != null && c.self)) {
         await _loader.materialize(self, self.name);
@@ -346,6 +426,43 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Widget _ruleRow({
+    required Key key,
+    required String label,
+    required RuleSet rules,
+    required VoidCallback onEdit,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(
+                  rulesPresetLabel(rules),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xAA1C140E),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          OutlinedButton.icon(
+            key: key,
+            onPressed: onEdit,
+            icon: const Icon(Icons.tune, size: 16),
+            label: const Text('修改設定'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -415,7 +532,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
               ),
               if (_groupId != null) ...[
                 const SizedBox(width: 8),
-                FilledButton.tonalIcon(
+                ElevatedButton.icon(
                   key: const Key('day-fill-group-members'),
                   onPressed: _fillFromSelectedGroup,
                   icon: const Icon(Icons.group_add_outlined, size: 18),
@@ -452,6 +569,90 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
                 onSelected: (v) => setState(() => _pokerEnabled = v),
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '各玩法規則設定（已揀圈子會自動套用圈子預設）',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  if (_presets.isNotEmpty || _guildPresets.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      '套用已儲存快捷玩法：',
+                      style: TextStyle(fontSize: 12, color: Color(0xAA1C140E)),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      key: const Key('day-setup-presets'),
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final gp in _guildPresets)
+                          ActionChip(
+                            avatar: const Icon(Icons.groups_outlined, size: 16),
+                            label: Text(gp.label),
+                            onPressed: () {
+                              setState(() => _applyRuleForMode(gp.rules));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    '已套用圈子快捷「${gp.label}」',
+                                  ),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                          ),
+                        for (final p in _presets)
+                          ActionChip(
+                            avatar: const Icon(Icons.star_outline, size: 16),
+                            label: Text(p.name),
+                            onPressed: () {
+                              setState(() => _applyRuleForMode(p.rules));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('已套用快捷「${p.name}」'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (_hkEnabled)
+                    _ruleRow(
+                      key: const Key('day-setup-edit-hk'),
+                      label: '香港麻雀（清章）',
+                      rules: _hkRules,
+                      onEdit: () => _editModeRules(GameMode.hongKong),
+                    ),
+                  if (_paomaEnabled)
+                    _ruleRow(
+                      key: const Key('day-setup-edit-paoma'),
+                      label: '跑馬仔',
+                      rules: _paomaRules,
+                      onEdit: () => _editModeRules(GameMode.paoma),
+                    ),
+                  if (_pokerEnabled)
+                    _ruleRow(
+                      key: const Key('day-setup-edit-poker'),
+                      label: '德州撲克',
+                      rules: _pokerRules,
+                      onEdit: () => _editModeRules(GameMode.poker),
+                    ),
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 16),
           Row(

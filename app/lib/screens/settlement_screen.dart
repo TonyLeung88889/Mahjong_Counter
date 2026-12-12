@@ -48,7 +48,11 @@ class _SettlementScreenState extends State<SettlementScreen> {
     if (_originalMode) {
       // 原貌跟流水；調整倍率／上限只作用於精簡確認路徑嘅 nets 顯示時，
       // 原貌仍按未調整流水對數（AC：加總＝各人場淨額）。
-      return game.session.originalSettlement();
+      try {
+        return game.session.originalSettlement();
+      } on StateError {
+        return settle(nets);
+      }
     }
     return settle(nets);
   }
@@ -63,7 +67,8 @@ class _SettlementScreenState extends State<SettlementScreen> {
   @override
   Widget build(BuildContext context) {
     final game = GameScope.of(context);
-    final rawNets = game.session.nets();
+    final pendingPool = game.locked ? 0 : game.session.jackpotPool;
+    final rawNets = game.session.netsForSettlement();
     final nets = _adjustedNets(rawNets);
     final transfers = _transfers(game, nets);
     // 原貌對數用未調整淨額核對
@@ -178,6 +183,22 @@ class _SettlementScreenState extends State<SettlementScreen> {
               ],
             ),
             const Divider(height: 28),
+          ],
+          if (pendingPool > 0) ...[
+            Container(
+              key: const Key('settle-jackpot-refund-note'),
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF4E0),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE0B45A)),
+              ),
+              child: Text(
+                '剩餘 Jackpot 獎池 \$$pendingPool 將於確認找數時平均退回在座玩家（以下金額已計入退回）。',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
           ],
           Text('淨勝負', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),

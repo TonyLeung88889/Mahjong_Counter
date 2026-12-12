@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,15 +40,25 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
   Map<String, Uint8List> _groupIcons = {};
   final _search = TextEditingController();
   String? _filter;
+  StreamSubscription<void>? _changesSub;
+  Timer? _reloadDebounce;
 
   @override
   void initState() {
     super.initState();
+    _changesSub = widget.repo.changes.listen((_) {
+      _reloadDebounce?.cancel();
+      _reloadDebounce = Timer(const Duration(milliseconds: 100), () {
+        if (mounted) _reload();
+      });
+    });
     _reload();
   }
 
   @override
   void dispose() {
+    _reloadDebounce?.cancel();
+    _changesSub?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -651,44 +662,62 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
             const Divider(),
           ],
           if (selected != null) ...[
-            Row(
-              children: [
-                GestureDetector(
-                  onTap: selected.iAmOwner ? () => _changeIcon(selected) : null,
-                  child: PlayerAvatar(
-                    name: selected.name,
-                    bytes: _groupIcons[selected.id],
-                    size: 40,
-                  ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.goldSoft.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppColors.lacquer.withValues(alpha: 0.35),
+                  width: 1.2,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${selected.name} · ${list.length} 人',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        selected.iAmOwner ? '擁有者' : '成員',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0x991C140E),
-                        ),
-                      ),
-                      if (_rulesLabel(selected) != null)
+              ),
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap:
+                        selected.iAmOwner ? () => _changeIcon(selected) : null,
+                    child: PlayerAvatar(
+                      name: selected.name,
+                      bytes: _groupIcons[selected.id],
+                      size: 40,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          _rulesLabel(selected)!,
+                          '${selected.name} · ${list.length} 人',
                           style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0x991C140E),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                            color: AppColors.ink,
                           ),
                         ),
-                    ],
+                        Text(
+                          selected.iAmOwner ? '擁有者' : '成員',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xCC1C140E),
+                          ),
+                        ),
+                        if (_rulesLabel(selected) != null)
+                          Text(
+                            _rulesLabel(selected)!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.felt,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -813,14 +842,18 @@ class _GuildAction extends StatelessWidget {
       onPressed: onPressed,
       style: TextButton.styleFrom(
         foregroundColor: AppColors.ink,
-        backgroundColor: AppColors.goldSoft.withValues(alpha: 0.55),
+        backgroundColor: Colors.white,
+        side: BorderSide(
+          color: AppColors.felt.withValues(alpha: 0.5),
+          width: 1.2,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         visualDensity: VisualDensity.compact,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       icon: Icon(icon, size: 18, color: AppColors.felt),
       label: Text(label,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
     );
   }
 }
