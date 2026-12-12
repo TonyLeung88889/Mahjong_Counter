@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scoring/scoring.dart';
@@ -45,10 +47,18 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = true;
   String _myName = '我';
   Uint8List? _myAvatar;
+  StreamSubscription<void>? _changesSub;
+  Timer? _refreshDebounce;
 
   @override
   void initState() {
     super.initState();
+    _changesSub = widget.repo.changes.listen((_) {
+      _refreshDebounce?.cancel();
+      _refreshDebounce = Timer(const Duration(milliseconds: 120), () {
+        if (mounted) _reloadLists();
+      });
+    });
     _reload();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -56,12 +66,30 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _reload() async {
+  @override
+  void dispose() {
+    _refreshDebounce?.cancel();
+    _changesSub?.cancel();
+    super.dispose();
+  }
+
+  /// 安靜重載本機清單（背景同步刪除 410 或拉取雲端新局時即時更新主頁，唔會再觸發 sync 死循環）。
+  Future<void> _reloadLists() async {
     final list = await widget.repo.listSessions();
     List<DaySession> days = const [];
     try {
       days = await _dayRepo.listAll();
     } catch (_) {}
+    // 全日局子場收納喺全日局入面顯示，唔喺主頁單場清單重複列出
+    // （底層仍屬正式 sessions，所有戰績、對帳、技術分析與雲端同步照常計入）。
+    final dayGameIds = {
+      for (final d in days)
+        for (final g in d.games) g.id,
+    };
+    final standalone = [
+      for (final s in list)
+        if (!dayGameIds.contains(s.id)) s,
+    ];
     final meId = await widget.repo.mePlayerId();
     final avatar = meId == null ? null : await widget.repo.avatarOf(meId);
     var name = widget.api.me?.displayName;
@@ -72,12 +100,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (!mounted) return;
     setState(() {
-      _sessions = list;
+      _sessions = standalone;
       _daySessions = days;
       _myAvatar = avatar;
       _myName = name ?? '我';
       _loading = false;
     });
+  }
+
+  Future<void> _reload() async {
+    await _reloadLists();
+    if (!mounted) return;
     // 背景同步（有登入先做）；離線就排隊稍後再試，唔阻住畫面。
     final sync = SyncScope.read(context);
     if (sync != null) {
@@ -291,26 +324,46 @@ class _HomeScreenState extends State<HomeScreen> {
                           await _reload();
                         },
                         onLongPress: () => _deleteDaySession(d),
-                        child: Column(
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              d.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13,
-                              ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  d.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0x991C140E),
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Color(0x991C140E),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: '刪除全日局',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
                               ),
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: AppColors.lacquer,
+                              ),
+                              onPressed: () => _deleteDaySession(d),
                             ),
                           ],
                         ),
@@ -322,9 +375,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : _sessions.isEmpty
-                        ? const Center(
+                        ? Center(
                             child: Text(
-                              '未有牌局',
+                              _daySessions.isEmpty
+                                  ? '未有牌局'
+                                  : '今日場次已收納於上方全日局',
                               textAlign: TextAlign.center,
                             ),
                           )

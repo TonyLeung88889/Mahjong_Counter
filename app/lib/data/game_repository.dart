@@ -1277,6 +1277,7 @@ ORDER BY p.name
       });
       i++;
     }
+    notifyChanged();
   }
 
   Future<void> importSession(GameSession s) async {
@@ -1606,6 +1607,23 @@ WHERE w.session_id = ?
   }
 
   Future<void> settleSession(GameSession session) async {
+    // 冪等保護：若資料庫已標記 settled，直接返回，杜絕 pair_balances／pair_game_balances 重複計帳。
+    final existing = await db.query(
+      'sessions',
+      columns: ['status', 'settled_at'],
+      where: 'id = ?',
+      whereArgs: [session.id],
+      limit: 1,
+    );
+    if (existing.isNotEmpty &&
+        existing.first['status'] == SessionStatus.settled.name) {
+      session.status = SessionStatus.settled;
+      final ts = existing.first['settled_at'] as int?;
+      if (ts != null) {
+        session.settledAt = DateTime.fromMillisecondsSinceEpoch(ts);
+      }
+      return;
+    }
     final transfers = session.settlement();
     await db.delete(
       'transfers',

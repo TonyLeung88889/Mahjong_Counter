@@ -97,6 +97,10 @@ void main() {
 
       // 結算全日局應自動找數所有未結子場，並計入戰績、好友對帳、圈子帳本、全局技術分析與待同步佇列
       await dayRepo.settleDay(day.id);
+      // 冪等回歸測試：重複呼叫 settleDay 與 settleSession 唔會令對帳重複計算
+      await dayRepo.settleDay(day.id);
+      await gameRepo.settleSession(hkSession);
+
       final settled = await dayRepo.load(day.id);
       expect(settled!.isSettled, isTrue);
       expect(settled.games.every((g) => g.isSettled), isTrue);
@@ -106,8 +110,9 @@ void main() {
       expect(records.every((r) => r.groupId == group.id), isTrue);
 
       final ledger = await gameRepo.ledgerFor('p1');
-      expect(ledger.any((r) => r.otherId == 'p2' && r.groupId == group.id),
-          isTrue);
+      final groupRow =
+          ledger.firstWhere((r) => r.otherId == 'p2' && r.groupId == group.id);
+      expect(groupRow.gamesCount, 1);
       expect(ledger.any((r) => r.otherId == 'p2' && r.groupId == ''), isTrue);
 
       final pairGames = await gameRepo.pairGameBalances(

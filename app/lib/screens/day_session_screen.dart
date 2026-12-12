@@ -44,6 +44,7 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
   DaySession? _day;
   String? _groupName;
   bool _loading = true;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -77,7 +78,33 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
 
   Future<void> _startGame(GameMode mode) async {
     final day = _day;
-    if (day == null || day.isSettled) return;
+    if (day == null || day.isSettled || _busy) return;
+
+    // 防止伺服器「一人一場」(409 IN_LIVE_GAME) 衝突：開新場前先自動找數全日局內未完嘅上一場。
+    final unsettled = [for (final g in day.games) if (!g.isSettled) g];
+    if (unsettled.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('先找數上一場再開新場？'),
+          content: Text(
+            '呢個全日局仲有 ${unsettled.length} 場未找數（${unsettled.last.title}）。'
+            '切換新玩法前會先自動找數上一場（唔影響全日合併找數），避免伺服器「一人一場」衝突或好友顯示「牌局中」。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('找數並開新場'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
 
     List<Player> seated;
     if (mode == GameMode.poker) {
@@ -88,12 +115,21 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
       seated = picked;
     }
 
-    final session = await widget.dayRepo.startGameInDay(
-      day: day,
-      mode: mode,
-      seatedPlayers: seated,
-    );
-    _kickSync();
+    setState(() => _busy = true);
+    GameSession session;
+    try {
+      for (final g in unsettled) {
+        await widget.gameRepo.settleSession(g);
+      }
+      session = await widget.dayRepo.startGameInDay(
+        day: day,
+        mode: mode,
+        seatedPlayers: seated,
+      );
+      _kickSync();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
     final ctrl = GameController(session, widget.gameRepo, api: widget.api);
     await Navigator.of(context).push(
@@ -276,14 +312,19 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
 
   Future<void> _settleDay() async {
     final day = _day;
-    if (day == null || day.isSettled) return;
-    await widget.dayRepo.settleDay(day.id);
-    _kickSync();
-    await _reload();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已結算全日局並寫入個人戰績、好友對帳與同步佇列')),
-    );
+    if (day == null || day.isSettled || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.dayRepo.settleDay(day.id);
+      _kickSync();
+      await _reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已結算全日局並寫入個人戰績、好友對帳與同步佇列')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
