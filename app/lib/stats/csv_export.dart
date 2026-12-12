@@ -1,7 +1,7 @@
 import 'package:scoring/scoring.dart';
 import 'session_stats.dart';
 
-String _csvEscape(Object? v) => sanitizeCsvCell(v);
+String _csvEscape(Object? v) => sanitizeCsvCell(v?.toString() ?? '');
 
 String _row(List<Object?> cells) => cells.map(_csvEscape).join(',');
 

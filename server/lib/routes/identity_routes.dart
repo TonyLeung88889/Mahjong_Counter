@@ -121,7 +121,9 @@ extension IdentityRoutes on Api {
   /// 新帳號（電郵已有帳號 → 409，請登入嗰個帳號再連結）。
   Future<Response> _socialLogin(Request request, String provider) async {
     final (body, bodyErr) = await _readJsonBody(request);
-    if (bodyErr != null) return bodyErr;
+    if (bodyErr != null || body == null) {
+      return bodyErr ?? _json({'error': 'JSON 無效'}, status: 400);
+    }
     final (id, error) = await _verifyBody(provider, body);
     if (error != null) return error;
     var userId = _identityOwner(provider, id!.subject);

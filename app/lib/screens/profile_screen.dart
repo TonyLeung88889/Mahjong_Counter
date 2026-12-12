@@ -22,7 +22,6 @@ import '../widgets/format.dart';
 import '../widgets/mode_filter_bar.dart';
 import '../widgets/play_style_card.dart';
 import '../widgets/ui.dart';
-import '../stats/analytics_service.dart';
 import 'account_screen.dart';
 import 'friend_balances_screen.dart';
 import 'friends_screen.dart';
@@ -282,21 +281,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ],
         PaperCard(
           key: const Key('profile-tech-analysis'),
-          onTap: () async {
-            final svc = AnalyticsService(widget.repo);
+          onTap: () {
             final filterMode = switch (_mode) {
               ModeFilter.all => null,
               ModeFilter.hongKong => GameMode.hongKong,
               ModeFilter.paoma => GameMode.paoma,
               ModeFilter.poker => GameMode.poker,
             };
-            final sessions = await svc.loadAllSessions(mode: filterMode);
-            if (!context.mounted) return;
-            await Navigator.of(context).push(
+            Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => TechnicalAnalysisScreen(
-                  sessions: sessions,
-                  initialPlayerId: meId,
+                  repo: widget.repo,
+                  initialMode: filterMode,
                   title: '全局技術分析與上家勝率',
                 ),
               ),

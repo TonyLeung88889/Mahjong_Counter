@@ -149,8 +149,10 @@ void main() {
     });
 
     test('Paoma 3-player discarderPaysAll charges 2 opponents, not 3', () {
-      final rules = RuleSet.paomaDefault.copyWith(
-        paoma: const PaomaRules(
+      const rules = RuleSet(
+        name: '跑馬仔',
+        mode: GameMode.paoma,
+        paoma: PaomaRules(
           stake: 10,
           reading: StakeReading.allHigh,
           horses: 4,

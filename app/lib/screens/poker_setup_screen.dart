@@ -122,7 +122,7 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
       final bb = int.tryParse(_bb.text.trim()) ?? 2;
       final safeBb = bb < 1 ? 1 : bb;
       final rawAnte = int.tryParse(_ante.text.trim()) ?? 0;
-      final effectiveAnte = _anteMode == PokerAnteMode.bigBlind
+      final effectiveAnte = _anteMode == PokerAnteMode.bigBlindAnte
           ? safeBb
           : (rawAnte < 0 ? 0 : rawAnte);
       final rules = RuleSet(
@@ -135,9 +135,9 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
           smallBlind: sb < 0 ? 0 : sb,
           bigBlind: safeBb,
           ante: effectiveAnte,
-          anteMode: _anteMode == PokerAnteMode.bigBlind
-              ? PokerAnteMode.bigBlind
-              : (effectiveAnte > 0 ? PokerAnteMode.perPlayer : PokerAnteMode.none),
+          anteMode: _anteMode == PokerAnteMode.bigBlindAnte
+              ? PokerAnteMode.bigBlindAnte
+              : (effectiveAnte > 0 ? PokerAnteMode.everyone : PokerAnteMode.none),
           straddleEnabled: _straddle,
           allowRebuy: _allowRebuy,
         ),
@@ -241,7 +241,7 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
               Expanded(
                 child: TextField(
                   controller: _ante,
-                  enabled: _anteMode != PokerAnteMode.bigBlind,
+                  enabled: _anteMode != PokerAnteMode.bigBlindAnte,
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   decoration: const InputDecoration(labelText: 'Ante'),
@@ -255,14 +255,14 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
             segments: const [
               ButtonSegment(value: PokerAnteMode.none, label: Text('無 Ante')),
               ButtonSegment(
-                value: PokerAnteMode.bigBlind,
+                value: PokerAnteMode.bigBlindAnte,
                 label: Text('大盲 Ante (= 大盲)'),
               ),
             ],
             selected: {_anteMode},
             onSelectionChanged: (s) => setState(() {
               _anteMode = s.first;
-              if (_anteMode == PokerAnteMode.bigBlind) {
+              if (_anteMode == PokerAnteMode.bigBlindAnte) {
                 _ante.text = _bb.text.trim().isEmpty ? '2' : _bb.text.trim();
               } else {
                 _ante.text = '0';

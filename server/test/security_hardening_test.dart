@@ -12,7 +12,7 @@ void main() {
     late Handler handler;
 
     setUp(() {
-      final db = openDb(':memory:');
+      final db = openServerDb(':memory:');
       api = Api(
         db,
         requirePremium: false,

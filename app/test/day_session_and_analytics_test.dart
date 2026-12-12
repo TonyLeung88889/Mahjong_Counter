@@ -21,13 +21,13 @@ void main() {
     late DaySessionRepository dayRepo;
 
     setUp(() async {
-      appDb = await AppDatabase.openInMemory();
+      appDb = await AppDatabase.openAt(inMemoryDatabasePath);
       gameRepo = GameRepository(appDb);
       dayRepo = DaySessionRepository(appDb, gameRepo);
     });
 
     tearDown(() async {
-      await appDb.close();
+      await appDb.db.close();
     });
 
     test('creates day session, starts HK/Paoma/Poker games, settles day', () async {
@@ -127,10 +127,10 @@ void main() {
         players: players,
         rules: RuleSet.hongKongFull,
       );
-      session.recordHand(
-        HandInput(
+      session.record(
+        const HandDraft(
           type: HandType.selfDraw,
-          winnerIds: const ['e'],
+          winnerIds: ['e'],
           faan: 3,
         ),
       );

@@ -96,7 +96,7 @@ class DbConsole {
     final where = q == null || q.isEmpty
         ? ''
         : 'WHERE ${searchable.map((c) => 'CAST("$c" AS TEXT) LIKE ?1 ESCAPE \'\\\'').join(' OR ')}';
-    final args = [if (where.isNotEmpty) '%${escapeSqlLike(q)}%'];
+    final args = [if (where.isNotEmpty) '%${escapeSqlLike(q!)}%'];
     final total = db
         .select('SELECT COUNT(*) AS n FROM "$table" $where', args)
         .first['n'] as int;
