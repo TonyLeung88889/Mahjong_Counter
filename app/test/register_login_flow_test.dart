@@ -237,26 +237,27 @@ void main() {
         await tester.enterText(
             find.byKey(const Key('login-password')), 'pass1234');
 
+        http.Response jsonRes(Object b, int status) => http.Response(
+              jsonEncode(b),
+              status,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
         final cases = <(http.Response, String)>[
           (
-            http.Response(
-                jsonEncode({'error': '寄唔到電郵', 'code': 'MAIL_FAILED'}), 502),
+            jsonRes({'error': '寄唔到電郵', 'code': 'MAIL_FAILED'}, 502),
             '暫時寄唔到電郵',
           ),
           (
-            http.Response(
-                jsonEncode({'error': '電郵已用', 'code': 'EMAIL_IN_USE'}), 409),
+            jsonRes({'error': '電郵已用', 'code': 'EMAIL_IN_USE'}, 409),
             '呢個電郵已經有帳號',
           ),
           (
-            http.Response(
-                jsonEncode({'error': '撞名', 'code': 'USERNAME_TAKEN'}), 409),
+            jsonRes({'error': '撞名', 'code': 'USERNAME_TAKEN'}, 409),
             '呢個帳號名已經有人用',
           ),
           (
-            http.Response(
-                jsonEncode(
-                    {'error': '太多次', 'code': 'RATE_LIMITED', 'retryAfter': 30}),
+            jsonRes(
+                {'error': '太多次', 'code': 'RATE_LIMITED', 'retryAfter': 30},
                 429),
             '請 30 秒後再試',
           ),
@@ -329,18 +330,23 @@ void main() {
         expect(find.text('請輸入密碼'), findsOneWidget);
         expect(fake.calls, isEmpty);
 
+        http.Response jsonRes(Object b, int status) => http.Response(
+              jsonEncode(b),
+              status,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
         await tester.enterText(
             find.byKey(const Key('login-password')), 'wrongpw');
-        fake.loginReply = http.Response(
-          jsonEncode({'error': 'Email 或密碼錯誤', 'code': 'BAD_CREDENTIALS'}),
+        fake.loginReply = jsonRes(
+          {'error': 'Email 或密碼錯誤', 'code': 'BAD_CREDENTIALS'},
           401,
         );
         await tester.tap(find.byKey(const Key('login-submit')));
         await _settle(tester);
         expect(find.text('用戶名或密碼唔啱'), findsOneWidget);
 
-        fake.loginReply = http.Response(
-          jsonEncode({'error': '帳號已停用', 'code': 'ACCOUNT_DISABLED'}),
+        fake.loginReply = jsonRes(
+          {'error': '帳號已停用', 'code': 'ACCOUNT_DISABLED'},
           403,
         );
         await tester.tap(find.byKey(const Key('login-submit')));
