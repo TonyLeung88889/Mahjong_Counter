@@ -407,7 +407,9 @@ void main() {
               controller: game,
               child: TableScreen(onExit: () {}),
             ));
-        await tester.tap(find.byKey(const Key('transfer-host')));
+        await tester.tap(find.byKey(const Key('table-more')));
+        await settle(tester);
+        await tester.tap(find.text('轉讓枱主'));
         await settle(tester);
         expect(find.byKey(const ValueKey('host-to-u1')), findsNothing,
             reason: '自己唔喺清單');
