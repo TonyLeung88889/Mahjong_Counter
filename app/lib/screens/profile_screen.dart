@@ -348,7 +348,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               OutlinedButton.icon(
                 key: const Key('export-sessions-csv'),
                 onPressed: () async {
-                  final csv = sessionsToCsv(meId!, shown);
+                  final csv = sessionsToCsv(meId, shown);
                   await saveDownloadedFile(
                     '麻雀牌局.csv',
                     Uint8List.fromList(utf8.encode(csv)),
@@ -365,7 +365,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               OutlinedButton.icon(
                 key: const Key('export-monthly-csv'),
                 onPressed: () async {
-                  final csv = periodStatsToCsv(monthlyStats(meId!, shown));
+                  final csv = periodStatsToCsv(monthlyStats(meId, shown));
                   await saveDownloadedFile(
                     '麻雀月報.csv',
                     Uint8List.fromList(utf8.encode(csv)),

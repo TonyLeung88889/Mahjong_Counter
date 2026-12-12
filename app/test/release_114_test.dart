@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:mahjong_counter/billing/entitlement_service.dart';
 import 'package:mahjong_counter/data/app_database.dart';
 import 'package:mahjong_counter/data/game_repository.dart';

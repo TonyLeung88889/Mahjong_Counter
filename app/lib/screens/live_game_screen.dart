@@ -14,7 +14,6 @@ import '../widgets/format.dart';
 import '../widgets/ui.dart';
 import 'game_stats_screen.dart';
 import 'settlement_screen.dart';
-import 'correction_sheet.dart';
 import 'dart:async';
 import 'hand_ledger_screen.dart';
 import 'poker_table_screen.dart';

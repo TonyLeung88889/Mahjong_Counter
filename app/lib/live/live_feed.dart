@@ -214,7 +214,7 @@ class LiveGameFeed extends ChangeNotifier {
       }
       // 德州一手中：多數 tick 只拉 actions；每 3 次（或 force）先拉成份 session
       final needSession =
-          forceSession || !poker || g == null || loading || (_tick % 3 == 0);
+          forceSession || !poker || loading || (_tick % 3 == 0);
       if (needSession) {
         try {
           final j = await api.session(sessionId);
