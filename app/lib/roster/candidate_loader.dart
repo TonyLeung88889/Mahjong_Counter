@@ -212,6 +212,13 @@ class CandidateLoader {
         if (local == null) continue;
         // dirty：本機較新（例如啱啱加咗好友入圈子），唔好 replace。
         if (!dirtyIds.contains(gid)) {
+          // 保留本機未連結帳號嘅牌友（伺服器只存 accountId，唔好覆蓋本機分類）
+          final existingLocal =
+              (await repo.groupMemberIds())[gid] ?? const <String>{};
+          final freshLinks = await repo.accountLinks();
+          for (final pid in existingLocal) {
+            if (!freshLinks.containsKey(pid)) localMembers.add(pid);
+          }
           await repo.replaceGroupMembers(gid, localMembers);
         }
         await repo.setGroupOwnershipFlags(

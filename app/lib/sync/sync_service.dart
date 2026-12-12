@@ -20,8 +20,10 @@ class SyncOutcome {
     this.emailUnverified = false,
     this.liveConflicts = const {},
     this.remotelyDeleted = const {},
+    this.errorMessage,
   });
   final int uploaded;
+  final String? errorMessage;
 
   /// 伺服器回 403 EMAIL_UNVERIFIED：停同步，等驗證電郵。
   final bool emailUnverified;
@@ -69,6 +71,7 @@ class SyncService {
     var uploaded = 0;
     final conflicts = <String, Set<String>>{};
     final deleted = <String>{};
+    String? errorMessage;
     try {
       if (meId != null && await repo.getKv('avatar_pending') == '1') {
         final bytes = await repo.avatarOf(meId);
@@ -184,11 +187,19 @@ class SyncService {
               continue;
             }
             // 有人喺另一場進行中（409）：記低邊個，留低下次再試。
-            if (e.isInLiveGame) conflicts[r.id] = e.busyUserIds;
+            if (e.isInLiveGame) {
+              conflicts[r.id] = e.busyUserIds;
+              errorMessage ??= '有另一場進行中牌局（一人一場），請先找數或刪除另一場進行中牌局';
+              continue;
+            }
             // G-P1-03：中途改 jackpot* → SESSION_LOCKED；唔 markSynced，下次用本機鎖死後再試。
             // （本機 rules 已 final；理論上唔會再傳偷改，留作防禦。）
-            if (e.isSessionLocked) continue;
-            // 例如有人未加好友（403）：留低下次再試，繼續其他場。
+            if (e.isSessionLocked) {
+              errorMessage ??= e.message;
+              continue;
+            }
+            // 例如有人未加好友（403）或其他驗證錯誤：記低原因俾用戶睇，留低下次再試。
+            errorMessage ??= e.message;
           }
         }
       }
@@ -211,6 +222,7 @@ class SyncService {
         emailUnverified: e.isEmailUnverified,
         liveConflicts: conflicts,
         remotelyDeleted: deleted,
+        errorMessage: e.isOffline ? '無法連線到伺服器，已自動改用本機模式' : e.message,
       );
     }
     return SyncOutcome(
@@ -218,6 +230,7 @@ class SyncService {
       offline: false,
       liveConflicts: conflicts,
       remotelyDeleted: deleted,
+      errorMessage: errorMessage,
     );
   }
 
@@ -410,6 +423,12 @@ class SyncService {
           await repo.upsertPlayer(Player(id: pid, name: display));
         }
         localMembers.add(pid);
+      }
+      // 保留本機未連結帳號嘅牌友（伺服器只存已註冊 accountId，唔好洗走本機分類）
+      final existingLocal = (await repo.groupMemberIds())[id] ?? const <String>{};
+      final freshLinks = await repo.accountLinks();
+      for (final pid in existingLocal) {
+        if (!freshLinks.containsKey(pid)) localMembers.add(pid);
       }
 
       Uint8List? icon;

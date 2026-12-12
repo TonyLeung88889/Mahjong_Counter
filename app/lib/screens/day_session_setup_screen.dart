@@ -79,7 +79,8 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
   }
 
   Future<void> _loadRoster() async {
-    final roster = await _loader.loadAll(checkBusy: true);
+    // 建立全日局名單本身唔會佔用即時座位（開子場先檢查），避免有未完單場時鎖死自己或牌友。
+    final roster = await _loader.loadAll(checkBusy: false);
     final meId = await widget.gameRepo.mePlayerId();
     if (!mounted) return;
     setState(() {
@@ -91,7 +92,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       final self = roster.candidates.where((c) => c.self).firstOrNull;
       final me =
           self ?? roster.candidates.where((c) => c.playerId == meId).firstOrNull;
-      if (me != null && !me.busy && _picked[0] == null && _nameCtrls[0].text.isEmpty) {
+      if (me != null && _picked[0] == null && _nameCtrls[0].text.isEmpty) {
         _picked[0] = me;
         _nameCtrls[0].text = me.name;
       }
@@ -147,16 +148,15 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     });
   }
 
-  /// 一鍵帶入所選圈子成員（保留自己喺首位，跳過「牌局中」帳號，最多 9 人）。
+  /// 一鍵帶入所選圈子成員（保留自己喺首位，最多 9 人；唔會清空其餘已填座位）。
   void _fillFromSelectedGroup() {
     final gid = _groupId;
     final roster = _roster;
     if (gid == null || roster == null) return;
     final members = <Candidate>[];
-    final self = roster.candidates.where((c) => c.self && !c.busy).firstOrNull;
+    final self = roster.candidates.where((c) => c.self).firstOrNull;
     if (self != null) members.add(self);
     for (final c in roster.candidates) {
-      if (c.busy) continue;
       if (members.any((m) => m.sameAs(c))) continue;
       if (roster.groupsOf(c).contains(gid)) {
         members.add(c);
@@ -175,18 +175,9 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
         _nameCtrls.add(TextEditingController());
         _picked.add(null);
       }
-      while (_nameCtrls.length > targetCount) {
-        _nameCtrls.removeLast().dispose();
-        _picked.removeLast();
-      }
-      for (var i = 0; i < _nameCtrls.length; i++) {
-        if (i < members.length) {
-          _picked[i] = members[i];
-          _nameCtrls[i].text = members[i].name;
-        } else {
-          _picked[i] = null;
-          _nameCtrls[i].clear();
-        }
+      for (var i = 0; i < members.length; i++) {
+        _picked[i] = members[i];
+        _nameCtrls[i].text = members[i].name;
       }
     });
   }
@@ -286,12 +277,23 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     }
 
     final names = <String>[];
+    final pickedUsed = <Candidate?>[];
     for (var i = 0; i < _nameCtrls.length; i++) {
       final clean = sanitizePlayerName(_nameCtrls[i].text);
-      names.add(clean.isEmpty ? '玩家${i + 1}' : clean);
+      if (clean.isEmpty) {
+        if (i < 4) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('請先填寫或揀選至少 4 位玩家名稱')),
+          );
+          return;
+        }
+        continue;
+      }
+      names.add(clean);
+      pickedUsed.add(_picked[i]);
     }
 
-    final dup = duplicateSeatError(_picked, names);
+    final dup = duplicateSeatError(pickedUsed, names);
     if (dup != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(dup)));
       return;
@@ -299,25 +301,11 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
 
     final chosen = <Candidate?>[
       for (var i = 0; i < names.length; i++)
-        _picked[i] ??
+        pickedUsed[i] ??
             _candidates
                 .where((c) => c.playerId != null && c.name == names[i])
                 .firstOrNull,
     ];
-
-    final busyNow = await widget.gameRepo.accountsInLiveGames();
-    final busy = chosen.where(
-      (c) =>
-          c != null &&
-          (c.busy || (c.accountId != null && busyNow.contains(c.accountId))),
-    );
-    if (busy.isNotEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${busy.first!.name} $busyLabel')),
-      );
-      return;
-    }
 
     setState(() => _saving = true);
     try {

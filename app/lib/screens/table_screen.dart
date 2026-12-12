@@ -33,8 +33,8 @@ void _openLedger(BuildContext context, GameController game) {
   );
 }
 
-/// 窄過呢個闊度，牌枱頂部部分掣收入「⋮」。
-const narrowTableWidth = 380.0;
+/// 窄過呢個闊度，牌枱頂部部分掣收入「⋮」，避免逼爆牌局標題。
+const narrowTableWidth = 640.0;
 
 class TableScreen extends StatelessWidget {
   const TableScreen({super.key, required this.onExit, this.onDeleted});
@@ -62,12 +62,17 @@ class TableScreen extends StatelessWidget {
         backgroundColor: Colors.transparent,
         appBar: AppBar(
           foregroundColor: AppColors.goldSoft,
+          titleSpacing: 0,
           titleTextStyle: const TextStyle(
             color: AppColors.goldSoft,
-            fontSize: 20,
+            fontSize: 18,
             fontWeight: FontWeight.w700,
           ),
-          title: Text(game.session.title),
+          title: Text(
+            game.session.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_ios_new),
             onPressed: onExit,
@@ -216,7 +221,9 @@ class TableScreen extends StatelessWidget {
                             foregroundColor: AppColors.goldSoft,
                             side: const BorderSide(color: AppColors.gold),
                           ),
-                          onPressed: game.locked ? null : game.recordDraw,
+                          onPressed: game.locked
+                              ? null
+                              : () => _confirmDraw(context, game),
                           child: const FittedBox(
                               fit: BoxFit.scaleDown, child: Text('流局')),
                         ),
@@ -296,6 +303,27 @@ class TableScreen extends StatelessWidget {
         builder: (_) => LiveGameScreen(api: api, sessionId: id, repo: repo),
       ),
     );
+  }
+
+  Future<void> _confirmDraw(BuildContext context, GameController game) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('記錄呢鋪流局？'),
+        content: Text('第 ${game.hands.length + 1} 鋪將記錄為流局（各人 0 分）。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('確定流局'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) game.recordDraw();
   }
 
   Future<void> _confirmDelete(BuildContext context, GameController game) async {

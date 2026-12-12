@@ -26,10 +26,14 @@ class _LedgerScreenState extends State<LedgerScreen> {
 
   Future<void> _loadPlayers() async {
     final list = await widget.repo.allPlayers();
+    final meId = await widget.repo.mePlayerId();
     if (!mounted) return;
+    final defaultMe = (meId != null && list.any((p) => p.id == meId))
+        ? meId
+        : (list.isEmpty ? null : list.first.id);
     setState(() {
       _players = list;
-      _me = list.isEmpty ? null : list.first.id;
+      _me = defaultMe;
     });
     if (_me != null) await _loadLedger();
   }

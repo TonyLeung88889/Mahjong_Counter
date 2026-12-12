@@ -48,9 +48,41 @@ class SyncStatusChip extends StatelessWidget {
         tooltip: '同步',
         onPressed: syncing
             ? null
-            : () {
+            : () async {
                 HapticFeedback.selectionClick();
-                sync.syncNow();
+                await sync.syncNow();
+                if (!context.mounted) return;
+                final messenger = ScaffoldMessenger.maybeOf(context);
+                if (messenger == null) return;
+                messenger.hideCurrentSnackBar();
+                if (sync.pending == 0 && sync.state == SyncState.idle) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('已同步完成 ✓'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                } else if (sync.lastError != null) {
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        sync.pending > 0
+                            ? '未同步 ${sync.pending}：${sync.lastError}'
+                            : sync.lastError!,
+                      ),
+                      action: SnackBarAction(
+                        label: '重試',
+                        onPressed: () => sync.syncNow(),
+                      ),
+                    ),
+                  );
+                } else if (sync.pending > 0) {
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text('仍有 ${sync.pending} 項待同步，稍後會自動重試'),
+                    ),
+                  );
+                }
               },
       ),
     );

@@ -51,11 +51,27 @@ class _JoinRoomDialog extends StatefulWidget {
 
 class _JoinRoomDialogState extends State<_JoinRoomDialog> {
   final _c = TextEditingController();
+  String? _error;
+
+  static final _codeRe = RegExp(r'^[A-Z0-9]{4,8}$');
 
   @override
   void dispose() {
     _c.dispose();
     super.dispose();
+  }
+
+  void _submit() {
+    final code = _c.text.trim().toUpperCase();
+    if (code.isEmpty) {
+      setState(() => _error = '請輸入房間碼');
+      return;
+    }
+    if (!_codeRe.hasMatch(code)) {
+      setState(() => _error = '房間碼只接受 4–8 位英文字母或數字');
+      return;
+    }
+    Navigator.pop(context, code);
   }
 
   @override
@@ -68,21 +84,24 @@ class _JoinRoomDialogState extends State<_JoinRoomDialog> {
         autofocus: true,
         textCapitalization: TextCapitalization.characters,
         inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')),
-          LengthLimitingTextInputFormatter(8),
+          LengthLimitingTextInputFormatter(16),
         ],
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           labelText: '房間碼',
           hintText: '例如 A3K7M2',
+          errorText: _error,
         ),
-        onSubmitted: (v) => Navigator.pop(context, v.trim()),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
+        onSubmitted: (_) => _submit(),
       ),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context), child: const Text('取消')),
         FilledButton(
           key: const Key('join-code-submit'),
-          onPressed: () => Navigator.pop(context, _c.text.trim()),
+          onPressed: _submit,
           child: const Text('入房'),
         ),
       ],

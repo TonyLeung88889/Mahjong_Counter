@@ -221,6 +221,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               : '@${me.username} · 已連 Mac Mini',
                           style: const TextStyle(color: Color(0x991C140E)),
                         ),
+                        if (me != null && PremiumScope.unlocked(context)) ...[
+                          const SizedBox(height: 6),
+                          _PremiumStatusBadge(
+                            status: PremiumScope.maybeOf(context)?.status,
+                          ),
+                        ],
                         if (_syncNote != null)
                           Text(
                             _syncNote!,
@@ -323,7 +329,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const SizedBox(height: 12),
         if (summary == null || summary.games == 0)
-          const PaperCard(child: Text('未有已找數嘅牌局'))
+          const PaperCard(
+            child: Text('未有已找數嘅牌局（進行中嘅牌局會喺「找數」後計入個人戰績）'),
+          )
         else ...[
           _SummaryCard(summary: summary),
           const SizedBox(height: 12),
@@ -698,6 +706,43 @@ class _PeriodRow extends StatelessWidget {
             if (onTap != null) const Icon(Icons.chevron_right, size: 20),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PremiumStatusBadge extends StatelessWidget {
+  const _PremiumStatusBadge({this.status});
+  final BillingStatus? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final exp = status?.expiresAt;
+    final label = exp == null
+        ? 'Premium 會員'
+        : 'Premium 至 ${exp.year}/${exp.month.toString().padLeft(2, '0')}/${exp.day.toString().padLeft(2, '0')}';
+    return Container(
+      key: const Key('profile-premium-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppColors.goldSoft,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.gold),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.workspace_premium, size: 14, color: AppColors.ink),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: AppColors.ink,
+            ),
+          ),
+        ],
       ),
     );
   }

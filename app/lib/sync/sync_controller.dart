@@ -100,6 +100,9 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   Map<String, Set<String>> liveConflicts = const {};
   Set<String> remotelyDeleted = const {};
 
+  /// 最近一次同步失敗／受阻嘅原因（俾同步晶片顯示俾用戶）。
+  String? lastError;
+
   /// 呢場有邊啲帳號因為喺另一場而上唔到。
   Set<String> busyAccountsIn(String sessionId) =>
       liveConflicts[sessionId] ?? const {};
@@ -263,6 +266,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (outcome.emailUnverified) {
       // 伺服器話未驗證：更新帳號狀態，停同步（本機照記）
+      lastError = '電郵未驗證，暫停同步';
       state = SyncState.disabled;
       _visibleSync = false;
       try {
@@ -272,6 +276,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (outcome.premiumRequired) {
+      lastError = '需要 Premium 先可使用雲端同步';
       state = SyncState.disabled;
       _visibleSync = false;
       _notify();
@@ -279,9 +284,11 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (outcome.skipped) {
+      lastError = null;
       state = SyncState.disabled;
       _visibleSync = false;
     } else if (outcome.offline) {
+      lastError = outcome.errorMessage ?? '無法連線到伺服器，已自動改用本機模式';
       serverReachable = false;
       failures += 1;
       state = SyncState.offline;
@@ -290,6 +297,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       failures = 0;
       lastSyncedAt = DateTime.now();
+      lastError = pending == 0 ? null : outcome.errorMessage;
       state = SyncState.idle;
       _visibleSync = false;
       // 拉返其他機／雲端舊局（安靜 hydrate；唔再標同步中）
