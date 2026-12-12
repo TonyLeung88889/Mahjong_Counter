@@ -120,6 +120,46 @@ class _HomeScreenState extends State<HomeScreen> {
     await _reload();
   }
 
+  Future<void> _deleteDaySession(DaySession d) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('刪除全日局？'),
+        content: Text(
+          d.games.isEmpty
+              ? '確定要刪除「${d.title}」？'
+              : '呢個全日局有 ${d.games.length} 場牌局。你可以只刪全日局外殼（保留戰績與對帳），或連同所有場次一併刪除並同步雲端。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          if (d.games.isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'container_only'),
+              child: const Text('只刪外殼'),
+            ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.lacquer),
+            onPressed: () => Navigator.pop(
+              ctx,
+              d.games.isEmpty ? 'container_only' : 'with_games',
+            ),
+            child: Text(d.games.isEmpty ? '刪除' : '連同場次全刪'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    await _dayRepo.deleteDay(
+      d.id,
+      deleteChildGames: choice == 'with_games',
+    );
+    if (mounted) SyncScope.read(context)?.kick().ignore();
+    await _reload();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -244,11 +284,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                 dayId: d.id,
                                 dayRepo: _dayRepo,
                                 gameRepo: widget.repo,
+                                api: widget.api,
                               ),
                             ),
                           );
                           await _reload();
                         },
+                        onLongPress: () => _deleteDaySession(d),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -442,6 +484,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     builder: (_) => DaySessionSetupScreen(
                       dayRepo: _dayRepo,
                       gameRepo: widget.repo,
+                      api: widget.api,
                     ),
                   ),
                 );

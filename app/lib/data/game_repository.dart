@@ -1947,6 +1947,11 @@ WHERE w.session_id = ?
         whereArgs: [id],
       );
       await txn.delete('transfers', where: 'session_id = ?', whereArgs: [id]);
+      await txn.delete(
+        'day_session_games',
+        where: 'session_id = ?',
+        whereArgs: [id],
+      );
       await txn.delete('sessions', where: 'id = ?', whereArgs: [id]);
     });
     notifyChanged();

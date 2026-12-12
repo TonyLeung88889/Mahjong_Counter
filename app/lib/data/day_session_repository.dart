@@ -8,21 +8,32 @@ import 'app_database.dart';
 import 'game_repository.dart';
 
 /// 獨立解耦的全日局資料庫存取層：以組合方式呼叫 [GameRepository]，
-/// 避免令 `game_repository.dart` 繼續膨脹。
+/// 避免令 `game_repository.dart` 繼續膨脹，並確保所有全日局子場完整寫入
+/// 好友對帳、圈子帳本、個人戰績與全局技術分析。
 class DaySessionRepository {
   DaySessionRepository(this._appDb, this._gameRepo);
 
   final AppDatabase _appDb;
   final GameRepository _gameRepo;
   static const _uuid = Uuid();
+  static final _safeIdRe = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
   Database get _db => _appDb.db;
 
-  /// 建立新的全日局（預設啟用清章、跑馬仔、德州撲克三種模式）。
+  /// 嚴格校驗 groupId 格式（只接受安全識別字，阻斷異常字元／注入）。
+  static String? sanitizeGroupId(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || !_safeIdRe.hasMatch(trimmed)) return null;
+    return trimmed;
+  }
+
+  /// 建立新的全日局（預設啟用清章、跑馬仔、德州撲克三種模式，並支援綁定圈子）。
   Future<DaySession> create({
     required String title,
     required String date,
     required List<Player> players,
+    String? groupId,
     RuleSet? hkRules,
     RuleSet? paomaRules,
     RuleSet? pokerRules,
@@ -32,15 +43,26 @@ class DaySessionRepository {
       GameMode.poker,
     ],
   }) async {
-    final cleanPlayers = [
-      for (final p in players)
-        Player(id: p.id, name: sanitizePlayerName(p.name)),
-    ];
+    final cleanGroupId = sanitizeGroupId(groupId);
+    final seenIds = <String>{};
+    final cleanPlayers = <Player>[];
+    for (final p in players) {
+      if (!seenIds.add(p.id)) {
+        throw ArgumentError('全日局名單有重複玩家 id：${p.id}');
+      }
+      final clean = Player(id: p.id, name: sanitizePlayerName(p.name));
+      cleanPlayers.add(clean);
+      await _gameRepo.upsertPlayer(clean);
+      if (cleanGroupId != null) {
+        await _gameRepo.addMember(cleanGroupId, clean.id);
+      }
+    }
     final day = DaySession(
       id: _uuid.v4(),
       title: sanitizeTitle(title.isEmpty ? '今日全日局' : title),
       date: sanitizeSingleLine(date, maxLength: 16),
       players: cleanPlayers,
+      groupId: cleanGroupId,
       hkRules: hkRules ?? RuleSet.hongKongFull,
       paomaRules: paomaRules ?? RuleSet.paomaDefault,
       pokerRules: pokerRules ?? RuleSet.pokerDefault,
@@ -50,6 +72,7 @@ class DaySessionRepository {
       'id': day.id,
       'title': day.title,
       'date': day.date,
+      'group_id': day.groupId,
       'status': day.status.name,
       'players_json': jsonEncode([
         for (final p in day.players) {'id': p.id, 'name': p.name},
@@ -92,7 +115,8 @@ class DaySessionRepository {
     return _hydrate(rows.first);
   }
 
-  /// 在全日局內直接開一場指定模式的新場（清章／跑馬仔／德州撲克）並自動綁定。
+  /// 在全日局內直接開一場指定模式的新場（清章／跑馬仔／德州撲克）並自動綁定，
+  /// 同時繼承全日局所屬圈子（groupId），確保計入好友對帳與圈子戰績。
   Future<GameSession> startGameInDay({
     required DaySession day,
     required GameMode mode,
@@ -100,6 +124,14 @@ class DaySessionRepository {
     RuleSet? rulesOverride,
     String? titleOverride,
   }) async {
+    final minPlayers = mode == GameMode.poker ? 2 : 4;
+    if (seatedPlayers.length < minPlayers) {
+      throw ArgumentError('開局人數不足（最少 $minPlayers 人）');
+    }
+    final uniqueIds = {for (final p in seatedPlayers) p.id};
+    if (uniqueIds.length != seatedPlayers.length) {
+      throw ArgumentError('同一位玩家唔可以坐兩個位');
+    }
     final rules = rulesOverride ?? day.defaultRulesFor(mode);
     final modeName = switch (mode) {
       GameMode.hongKong => '清章',
@@ -113,6 +145,7 @@ class DaySessionRepository {
     final session = await _gameRepo.createSession(
       title: title,
       players: seatedPlayers,
+      groupId: sanitizeGroupId(day.groupId),
       rules: rules,
     );
     await linkGame(day.id, session.id);
@@ -138,8 +171,19 @@ class DaySessionRepository {
     );
   }
 
-  /// 結算整個全日局。
+  /// 結算整個全日局：
+  /// 自動將所有尚未找數的子場呼叫 [GameRepository.settleSession]，
+  /// 確保每一場全日局都正式寫入 `pair_balances`、`pair_game_balances`、
+  /// 個人檔戰績、好友對帳、圈子戰績及雲端同步佇列（已找數場次唔會重複寫入）。
   Future<void> settleDay(String daySessionId) async {
+    final day = await load(daySessionId);
+    if (day != null) {
+      for (final g in day.games) {
+        if (!g.isSettled) {
+          await _gameRepo.settleSession(g);
+        }
+      }
+    }
     await _db.update(
       'day_sessions',
       {
@@ -151,8 +195,43 @@ class DaySessionRepository {
     );
   }
 
-  /// 刪除全日局容器（保留底層子場紀錄）。
-  Future<void> deleteDay(String daySessionId) async {
+  /// 解除單場牌局與全日局的關聯（唔刪底層牌局）。
+  Future<void> unlinkGame(String daySessionId, String sessionId) async {
+    await _db.delete(
+      'day_session_games',
+      where: 'day_session_id = ? AND session_id = ?',
+      whereArgs: [daySessionId, sessionId],
+    );
+  }
+
+  /// 刪除全日局內某一場子牌局：
+  /// 同時經 [GameRepository.deleteSession] 還原對帳、寫入雲端 tombstone 並解除全日局關聯。
+  Future<void> deleteGameFromDay(String daySessionId, String sessionId) async {
+    await unlinkGame(daySessionId, sessionId);
+    await _gameRepo.deleteSession(sessionId);
+  }
+
+  /// 刪除全日局：
+  /// - `deleteChildGames = false`（預設）：只刪全日局外殼，保留底層子場紀錄與戰績。
+  /// - `deleteChildGames = true`：連同當日所有子場一併刪除（還原對帳並寫入 tombstone 同步雲端）。
+  Future<void> deleteDay(
+    String daySessionId, {
+    bool deleteChildGames = false,
+  }) async {
+    if (deleteChildGames) {
+      final linkRows = await _db.query(
+        'day_session_games',
+        columns: ['session_id'],
+        where: 'day_session_id = ?',
+        whereArgs: [daySessionId],
+      );
+      for (final row in linkRows) {
+        final sid = row['session_id'] as String?;
+        if (sid != null && sid.isNotEmpty) {
+          await _gameRepo.deleteSession(sid);
+        }
+      }
+    }
     await _db.delete(
       'day_session_games',
       where: 'day_session_id = ?',
@@ -197,6 +276,7 @@ class DaySessionRepository {
       title: r['title'] as String,
       date: r['date'] as String,
       players: players,
+      groupId: sanitizeGroupId(r['group_id'] as String?),
       status: DaySessionStatus.values.firstWhere(
         (e) => e.name == r['status'],
         orElse: () => DaySessionStatus.active,

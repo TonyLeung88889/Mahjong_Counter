@@ -45,7 +45,7 @@ class AppDatabase {
   static Future<AppDatabase> openAt(String path) async {
     final database = await openDatabase(
       path,
-      version: 13,
+      version: 14,
       onCreate: (db, version) async {
         await db.execute('''
 CREATE TABLE players (
@@ -146,6 +146,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo11(db);
         await _upgradeTo12(db);
         await _upgradeTo13(db);
+        await _upgradeTo14(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAuthTables(db);
@@ -160,6 +161,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo11(db);
         await _upgradeTo12(db);
         await _upgradeTo13(db);
+        await _upgradeTo14(db);
       },
     );
     return AppDatabase._(database);
@@ -347,6 +349,7 @@ CREATE TABLE IF NOT EXISTS day_sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   date TEXT NOT NULL,
+  group_id TEXT,
   status TEXT NOT NULL,
   players_json TEXT NOT NULL,
   hk_rules_json TEXT NOT NULL,
@@ -369,6 +372,16 @@ CREATE TABLE IF NOT EXISTS day_session_games (
     await db.execute(
       'CREATE INDEX IF NOT EXISTS day_session_games_day ON day_session_games(day_session_id, seq)',
     );
+  }
+
+  /// v14：全日局支援綁定好友圈子（group_id）。
+  static Future<void> _upgradeTo14(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(day_sessions)');
+    if (cols.isEmpty) return;
+    final names = {for (final c in cols) c['name'] as String};
+    if (!names.contains('group_id')) {
+      await db.execute('ALTER TABLE day_sessions ADD COLUMN group_id TEXT');
+    }
   }
 
   /// v11：§33 audit + poker action outbox（client_id 去重）。

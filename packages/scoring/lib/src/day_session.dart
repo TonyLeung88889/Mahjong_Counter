@@ -21,6 +21,7 @@ class DaySession {
     required String title,
     required this.date,
     required List<Player> players,
+    this.groupId,
     this.status = DaySessionStatus.active,
     RuleSet? hkRules,
     RuleSet? paomaRules,
@@ -47,6 +48,9 @@ class DaySession {
   /// 所屬日期（YYYY-MM-DD）
   final String date;
   final List<Player> players;
+
+  /// 所屬圈子／好友群組 id（可選）；開子場時自動繼承，寫入圈子對帳與戰績。
+  final String? groupId;
   DaySessionStatus status;
   final RuleSet hkRules;
   final RuleSet paomaRules;
