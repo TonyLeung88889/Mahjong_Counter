@@ -257,7 +257,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('親友社交計分'), findsOneWidget);
-      expect(find.textContaining('上家勝率分析'), findsOneWidget);
+      expect(find.textContaining('上家坐誰勝率最高'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

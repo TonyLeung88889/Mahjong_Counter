@@ -11,6 +11,7 @@ class AppDatabase {
   final Database db;
 
   static const fileName = 'mahjong_counter.sqlite';
+  static const schemaVersion = 14;
 
   /// 用 sqflite 自己嘅資料庫位置（唔靠 path_provider：佢新版經 JNI，
   /// 喺部分 release 機會喺開機時拋錯／卡住）。舊版放喺 Documents 嘅檔會盡量搬過嚟。
@@ -45,7 +46,7 @@ class AppDatabase {
   static Future<AppDatabase> openAt(String path) async {
     final database = await openDatabase(
       path,
-      version: 14,
+      version: schemaVersion,
       onCreate: (db, version) async {
         await db.execute('''
 CREATE TABLE players (
