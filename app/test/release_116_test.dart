@@ -59,6 +59,8 @@ void main() {
       await repo.saveRulesPreset(name: '公司十蚊', rules: RuleSet.hongKongFull);
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}));
       expect(find.byKey(const Key('rules-presets')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('setup-guild-manage')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('rules-preset-save')), findsOneWidget);
       expect(find.text('開始記分'), findsOneWidget);
       expect(find.textContaining('寫入資料庫'), findsNothing);
