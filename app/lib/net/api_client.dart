@@ -241,6 +241,9 @@ class ApiClient {
   /// Mini 熄咗或者無網時唔好令 App 卡住。
   static const timeout = Duration(seconds: 5);
 
+  /// 註冊／登入／寄驗證碼（涉及 Argon2id 同 Resend／SMTP 寄信，伺服器上限 10–15 秒）。
+  static const authTimeout = Duration(seconds: 20);
+
   /// 加密存放（Keystore）讀寫上限：某啲機會好慢甚至唔回應，唔可以卡死開機。
   static const storageTimeout = Duration(seconds: 3);
 
@@ -466,28 +469,30 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? body,
     Map<String, String>? query,
+    Duration? requestTimeout,
   }) async {
     _requireServer();
     final uri = _u(path, query);
+    final limit = requestTimeout ?? timeout;
     late http.Response res;
     try {
       switch (method) {
         case 'GET':
-          res = await http.get(uri, headers: _headers).timeout(timeout);
+          res = await http.get(uri, headers: _headers).timeout(limit);
         case 'POST':
           res = await http
               .post(uri, headers: _headers, body: jsonEncode(body ?? {}))
-              .timeout(timeout);
+              .timeout(limit);
         case 'PATCH':
           res = await http
               .patch(uri, headers: _headers, body: jsonEncode(body ?? {}))
-              .timeout(timeout);
+              .timeout(limit);
         case 'PUT':
           res = await http
               .put(uri, headers: _headers, body: jsonEncode(body ?? {}))
-              .timeout(timeout);
+              .timeout(limit);
         case 'DELETE':
-          res = await http.delete(uri, headers: _headers).timeout(timeout);
+          res = await http.delete(uri, headers: _headers).timeout(limit);
         default:
           throw ApiException('不支援 $method');
       }
@@ -534,11 +539,12 @@ class ApiClient {
       'POST',
       '/register',
       body: {
-        'username': username,
+        'username': username.trim(),
         'password': password,
-        'displayName': displayName,
+        'displayName': displayName.trim(),
         'email': email.trim(),
       },
+      requestTimeout: authTimeout,
     );
     await _saveToken(json['token'] as String);
     me = RemoteUser.fromJson(json['user'] as Map<String, dynamic>);
@@ -558,6 +564,7 @@ class ApiClient {
       'POST',
       '/login',
       body: {'identifier': id, 'username': id, 'password': password},
+      requestTimeout: authTimeout,
     );
     await _saveToken(json['token'] as String);
     me = RemoteUser.fromJson(json['user'] as Map<String, dynamic>);
@@ -571,7 +578,12 @@ class ApiClient {
 
   /// Google／Apple 登入（冇帳號就開新帳號；唔會按 email 併入舊帳號）。
   Future<RemoteUser> loginWithProvider(SocialCredential c) async {
-    final json = await _send('POST', '/auth/${c.provider}', body: c.toJson());
+    final json = await _send(
+      'POST',
+      '/auth/${c.provider}',
+      body: c.toJson(),
+      requestTimeout: authTimeout,
+    );
     await _saveToken(json['token'] as String);
     me = RemoteUser.fromJson(json['user'] as Map<String, dynamic>);
     lastBilling = null;
@@ -1001,19 +1013,22 @@ class ApiClient {
   }
 
   /// 加／改電郵：寄驗證碼去新地址（驗證咗先生效）。
-  Future<RemoteUser> requestEmail(String email) async => _takeUser(
-      await _send('POST', '/me/email', body: {'email': email.trim()}));
+  Future<RemoteUser> requestEmail(String email) async => _takeUser(await _send(
+      'POST', '/me/email',
+      body: {'email': email.trim()}, requestTimeout: authTimeout));
 
   /// 再寄驗證碼（60 秒冷卻；429 有 [ApiException.retryAfterSeconds]）。
-  Future<RemoteUser> resendEmailCode() async =>
-      _takeUser(await _send('POST', '/me/email/resend'));
+  Future<RemoteUser> resendEmailCode() async => _takeUser(await _send(
+      'POST', '/me/email/resend',
+      requestTimeout: authTimeout));
 
   Future<RemoteUser> verifyEmail(String code) async => _takeUser(
       await _send('POST', '/me/email/verify', body: {'code': code.trim()}));
 
   /// 忘記密碼：有呢個電郵嘅帳號就寄碼（回應唔透露有冇）。
-  Future<void> forgotPassword(String email) =>
-      _send('POST', '/auth/password/forgot', body: {'email': email.trim()});
+  Future<void> forgotPassword(String email) => _send(
+      'POST', '/auth/password/forgot',
+      body: {'email': email.trim()}, requestTimeout: authTimeout);
 
   /// 驗證重設碼 → 一次性 resetToken。
   Future<String> verifyResetCode(String email, String code) async {
@@ -1029,11 +1044,16 @@ class ApiClient {
     required String resetToken,
     required String password,
   }) async {
-    final json = await _send('POST', '/auth/password/reset', body: {
-      'email': email.trim(),
-      'resetToken': resetToken,
-      'password': password,
-    });
+    final json = await _send(
+      'POST',
+      '/auth/password/reset',
+      body: {
+        'email': email.trim(),
+        'resetToken': resetToken,
+        'password': password,
+      },
+      requestTimeout: authTimeout,
+    );
     await _saveToken(json['token'] as String);
     sessionExpired = false;
     final user = await _takeUser(json);

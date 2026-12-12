@@ -97,7 +97,14 @@ class ResendMailer implements Mailer {
       throw MailerException('Resend 連唔到：${e.runtimeType}');
     }
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw MailerException('Resend 回 ${res.statusCode}');
+      final snippet = res.body.length > 300
+          ? '${res.body.substring(0, 300)}…'
+          : res.body;
+      throw MailerException(
+        snippet.isEmpty
+            ? 'Resend 回 ${res.statusCode}'
+            : 'Resend 回 ${res.statusCode}: $snippet',
+      );
     }
   }
 }

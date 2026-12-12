@@ -100,7 +100,8 @@ extension EmailRoutes on Api {
         emailCodes.issue(purpose, userId: userId, email: email, emailKey: key);
     try {
       await mailer.send(codeEmail(email, code, purpose, codeTtl));
-    } on MailerException {
+    } on MailerException catch (e) {
+      stderr.writeln('[mail] failed (${purpose.name}): $e');
       emailCodes.cancel(purpose, userId);
       return _json({'error': '寄唔到電郵', 'code': 'MAIL_FAILED'}, status: 502);
     }

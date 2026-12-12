@@ -289,7 +289,7 @@ class Api {
 
   static const _corsHeaders = {
     'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'Authorization, Content-Type',
+    'access-control-allow-headers': 'Authorization, Content-Type, x-mahjong-web',
     'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   };
 

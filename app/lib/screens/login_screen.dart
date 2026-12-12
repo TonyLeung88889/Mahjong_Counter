@@ -76,8 +76,48 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  static final _usernamePattern = RegExp(r'^[a-zA-Z0-9_]+$');
+  static final _emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+
+  String? _validateInput() {
+    final id = _user.text.trim();
+    final pass = _pass.text;
+    if (_register) {
+      if (id.length < 3) return '用戶名至少 3 字';
+      if (!_usernamePattern.hasMatch(id)) return '用戶名只可以用英數同底線';
+      final email = _email.text.trim();
+      if (email.isEmpty) return '要填電郵';
+      if (!_emailPattern.hasMatch(email)) return '電郵格式唔啱';
+      if (pass.length < 4) return '密碼至少 4 字';
+    } else {
+      if (id.isEmpty) return '請輸入 Email 或用戶名';
+      if (pass.isEmpty) return '請輸入密碼';
+    }
+    return null;
+  }
+
+  void _toggleMode() {
+    setState(() {
+      _register = !_register;
+      _error = null;
+      // 由登入轉去註冊時，如果原本記住咗 Email 填喺第一格，自動搬去電郵格，
+      // 避免誤將 Email 當用戶名提交（會觸發「用戶名只可以用英數同底線」）。
+      if (_register && _user.text.contains('@')) {
+        if (_email.text.trim().isEmpty) {
+          _email.text = _user.text.trim();
+        }
+        _user.clear();
+      }
+    });
+  }
+
   Future<void> _go() async {
     if (_busy) return;
+    final validationError = _validateInput();
+    if (validationError != null) {
+      setState(() => _error = validationError);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -85,15 +125,16 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await _applyCustomServer();
       if (_register) {
+        final username = _user.text.trim();
         final user = await widget.api.register(
-          username: _user.text,
+          username: username,
           password: _pass.text,
-          displayName: _name.text,
-          email: _email.text,
+          displayName: _name.text.trim(),
+          email: _email.text.trim(),
         );
         await widget.api.setRemembered(
           _remember,
-          username: _user.text,
+          username: username,
           password: _pass.text,
         );
         if (!mounted) return;
@@ -108,7 +149,7 @@ class _LoginScreenState extends State<LoginScreen> {
         );
       } else {
         await widget.api.login(
-          identifier: _user.text,
+          identifier: _user.text.trim(),
           password: _pass.text,
           remember: _remember,
         );
@@ -206,6 +247,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       : TextInputType.emailAddress,
                   decoration: InputDecoration(
                     labelText: _register ? '用戶名（顯示用 @）' : 'Email',
+                    helperText: _register ? '3 字以上，只限英文、數字同底線' : null,
                   ),
                   textInputAction: TextInputAction.next,
                 ),
@@ -218,11 +260,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     textInputAction: TextInputAction.next,
                   ),
                   TextField(
+                    key: const Key('register-display-name'),
                     controller: _name,
                     decoration: const InputDecoration(labelText: '顯示名稱'),
                   ),
                 ],
                 TextField(
+                  key: const Key('login-password'),
                   controller: _pass,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: '密碼'),
@@ -245,6 +289,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
           if (_error != null)
             Padding(
+              key: const Key('login-error'),
               padding: const EdgeInsets.only(top: 12),
               child: Text(
                 _error!,
@@ -259,7 +304,8 @@ class _LoginScreenState extends State<LoginScreen> {
             label: Text(_register ? '建立帳號' : '登入'),
           ),
           TextButton(
-            onPressed: () => setState(() => _register = !_register),
+            key: const Key('login-toggle-mode'),
+            onPressed: _toggleMode,
             child: Text(_register ? '已有帳號？去登入' : '未有帳號？去註冊'),
           ),
           if (!_register && hasUrl)
