@@ -36,6 +36,8 @@ extension AdminRoutes on Api {
       ..get('/admin/sessions/<id>', admin(_adminSession))
       ..delete(
           '/admin/sessions/<id>', admin(_adminDeleteSession, sensitive: true))
+      ..post('/admin/sessions/<id>/restore',
+          admin(_adminRestoreSession, sensitive: true))
       ..post('/admin/sessions/<id>/release-lock', admin(_adminReleaseLock))
       ..get('/admin/entitlements', admin(_adminEntitlements))
       ..get('/admin/db/tables', admin(_adminTables))
@@ -390,6 +392,41 @@ extension AdminRoutes on Api {
     final p = request.url.queryParameters;
     final status = p['status'];
     final q = (p['q'] ?? '').trim();
+    if (status == 'deleted') {
+      final where = <String>[
+        if (q.isNotEmpty)
+          '(d.title LIKE ?1 OR d.id = ?2 OR u.username LIKE ?1)',
+      ];
+      final rows = db.select(
+        'SELECT d.id, d.title, d.owner_id, d.started_at, d.settled_at, '
+        'd.deleted_at, d.deleted_by, d.payload IS NOT NULL AS has_archive, '
+        "COALESCE(u.username, '') AS owner "
+        'FROM deleted_sessions d LEFT JOIN users u ON u.id = d.owner_id '
+        '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} '}'
+        'ORDER BY d.deleted_at DESC LIMIT $adminPageSize '
+        'OFFSET ${_int(request, 'offset', 0).clamp(0, 1 << 30)}',
+        [
+          if (q.isNotEmpty) ...['%$q%', q]
+        ],
+      );
+      return _json({
+        'sessions': [
+          for (final r in rows)
+            {
+              'id': r['id'],
+              'title': r['title'],
+              'ownerId': r['owner_id'],
+              'owner': r['owner'],
+              'startedAt': r['started_at'],
+              'settledAt': r['settled_at'],
+              'deletedAt': r['deleted_at'],
+              'deletedBy': r['deleted_by'],
+              'deleted': true,
+              'restorable': r['has_archive'] == 1,
+            },
+        ],
+      });
+    }
     final where = <String>[
       if (status == 'live') 'g.settled_at IS NULL',
       if (status == 'finished') 'g.settled_at IS NOT NULL',
@@ -410,7 +447,36 @@ extension AdminRoutes on Api {
 
   Future<Response> _adminSession(Request request, String id) async {
     final r = db.select('${_sessionSelect}WHERE g.id = ?', [id]).firstOrNull;
-    if (r == null) return _bad('冇呢場', code: 'NOT_FOUND', status: 404);
+    if (r == null) {
+      final archived = db.select(
+        'SELECT d.*, COALESCE(u.username, \'\') AS owner '
+        'FROM deleted_sessions d LEFT JOIN users u ON u.id = d.owner_id '
+        'WHERE d.id = ?',
+        [id],
+      ).firstOrNull;
+      if (archived == null) {
+        return _bad('冇呢場', code: 'NOT_FOUND', status: 404);
+      }
+      final rawPayload = archived['payload'] as String?;
+      final rawMembers = archived['members_json'] as String?;
+      final memberIds = rawMembers == null
+          ? const <String>[]
+          : (jsonDecode(rawMembers) as List).whereType<String>().toList();
+      return _json({
+        'id': archived['id'],
+        'title': archived['title'],
+        'ownerId': archived['owner_id'],
+        'owner': archived['owner'],
+        'startedAt': archived['started_at'],
+        'settledAt': archived['settled_at'],
+        'deletedAt': archived['deleted_at'],
+        'deletedBy': archived['deleted_by'],
+        'deleted': true,
+        'restorable': rawPayload != null,
+        if (rawPayload != null) 'payload': jsonDecode(rawPayload),
+        'memberIds': memberIds,
+      });
+    }
     final payload = db.select('SELECT payload FROM game_sessions WHERE id = ?',
         [id]).first['payload'];
     return _json({
@@ -429,9 +495,98 @@ extension AdminRoutes on Api {
   Future<Response> _adminDeleteSession(Request request, String id) async {
     final r = db.select('${_sessionSelect}WHERE g.id = ?', [id]).firstOrNull;
     if (r == null) return _bad('冇呢場', code: 'NOT_FOUND', status: 404);
-    _removeSession(id, r['owner_id'] as String);
+    _removeSession(id, r['owner_id'] as String, deletedBy: _adminId(request));
     _audit(request, 'session.delete', target: id, before: _adminSessionRow(r));
     return _json({'deleted': true});
+  }
+
+  Future<Response> _adminRestoreSession(Request request, String id) async {
+    final archived = db.select(
+      'SELECT * FROM deleted_sessions WHERE id = ?',
+      [id],
+    ).firstOrNull;
+    if (archived == null) {
+      return _bad('冇呢場封存紀錄', code: 'NOT_FOUND', status: 404);
+    }
+    final rawPayload = archived['payload'] as String?;
+    if (rawPayload == null || rawPayload.isEmpty) {
+      return _bad('呢場只係 tombstone，冇封存內容可以還原', code: 'NO_ARCHIVE', status: 409);
+    }
+    final payloadMap = Map<String, dynamic>.from(
+        jsonDecode(rawPayload) as Map<String, dynamic>);
+    // 還原唔強行佔用 live_seats（避免同現有進行中牌局衝突）
+    payloadMap.remove('live');
+    final now = _clock().millisecondsSinceEpoch;
+    final ownerId = archived['owner_id'] as String;
+    final rawMembers = archived['members_json'] as String?;
+    final members = <String>{
+      if (rawMembers != null)
+        ...(jsonDecode(rawMembers) as List).whereType<String>(),
+      if (ownerId.isNotEmpty) ownerId,
+    };
+    final rawActions = archived['poker_actions_json'] as String?;
+    final actions = rawActions == null
+        ? const <Map<String, dynamic>>[]
+        : (jsonDecode(rawActions) as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+    db.execute('BEGIN');
+    try {
+      db.execute(
+        'INSERT OR REPLACE INTO game_sessions '
+        '(id, owner_id, title, group_name, group_id, started_at, settled_at, payload, updated_at, join_code) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+        [
+          id,
+          ownerId,
+          (archived['title'] as String?) ?? '牌局',
+          archived['group_name'],
+          archived['group_id'],
+          (archived['started_at'] as int?) ?? now,
+          archived['settled_at'],
+          jsonEncode(payloadMap),
+          now,
+        ],
+      );
+      db.execute('DELETE FROM session_members WHERE session_id = ?', [id]);
+      for (final m in members) {
+        db.execute(
+          'INSERT OR IGNORE INTO session_members (session_id, user_id) VALUES (?, ?)',
+          [id, m],
+        );
+      }
+      db.execute('DELETE FROM poker_actions WHERE session_id = ?', [id]);
+      for (final a in actions) {
+        db.execute(
+          'INSERT OR IGNORE INTO poker_actions '
+          '(session_id, client_id, seq, user_id, player_id, action_json, created_at) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [
+            id,
+            a['client_id'],
+            a['seq'],
+            a['user_id'],
+            a['player_id'],
+            a['action_json'],
+            a['created_at'],
+          ],
+        );
+      }
+      db.execute('DELETE FROM deleted_sessions WHERE id = ?', [id]);
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    _audit(request, 'session.restore',
+        target: id,
+        after: {
+          'title': archived['title'],
+          'ownerId': ownerId,
+          'members': members.length,
+        });
+    return _json({'restored': true, 'id': id});
   }
 
   Future<Response> _adminReleaseLock(Request request, String id) async {

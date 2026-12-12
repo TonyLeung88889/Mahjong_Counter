@@ -1949,7 +1949,7 @@ VALUES (?, ?, 'accepted', ?)
     return false;
   }
 
-  /// DELETE /sessions/<id>：枱主刪除牌局（放返座位）；參與者冇權。
+  /// DELETE /sessions/<id>：枱主軟刪除／封存牌局（放返座位、保留完整快照喺 deleted_sessions）；參與者冇權。
   Future<Response> _deleteSession(Request request, String sessionId) async {
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
@@ -1964,20 +1964,94 @@ VALUES (?, ?, 'accepted', ?)
       return _json({'error': '只有枱主可以刪', 'code': 'NOT_HOST'}, status: 403);
     }
     _removeSession(
-        sessionId, rows.isEmpty ? id : rows.first['owner_id'] as String);
+      sessionId,
+      rows.isEmpty ? id : rows.first['owner_id'] as String,
+      deletedBy: id,
+    );
     return _json({'ok': true});
   }
 
-  /// 刪牌局：記 tombstone、放返座位、參與者唔再見到。
-  void _removeSession(String sessionId, String ownerId) {
+  /// 軟刪除／封存牌局：
+  /// 1) 完整封存 game_sessions + session_members + poker_actions 到 deleted_sessions；
+  /// 2) 放返 live_seats；
+  /// 3) 由活躍表移走，令用戶／參與者唔再見到，且舊上傳回 410 SESSION_DELETED。
+  void _removeSession(
+    String sessionId,
+    String ownerId, {
+    String? deletedBy,
+  }) {
     db.execute('BEGIN');
     try {
-      // 未上傳過都記低：之後排隊嘅舊上傳會回 410，唔會整返出嚟。
-      db.execute(
-        'INSERT OR IGNORE INTO deleted_sessions (id, owner_id, deleted_at) '
-        'VALUES (?, ?, ?)',
-        [sessionId, ownerId, _clock().millisecondsSinceEpoch],
+      final now = _clock().millisecondsSinceEpoch;
+      final existing = db.select(
+        'SELECT title, group_name, group_id, started_at, settled_at, payload '
+        'FROM game_sessions WHERE id = ?',
+        [sessionId],
       );
+      if (existing.isNotEmpty) {
+        final r = existing.first;
+        final members = [
+          for (final m in db.select(
+            'SELECT user_id FROM session_members WHERE session_id = ? ORDER BY user_id',
+            [sessionId],
+          ))
+            m['user_id'] as String,
+        ];
+        final pokerActions = [
+          for (final a in db.select(
+            'SELECT client_id, seq, user_id, player_id, action_json, created_at '
+            'FROM poker_actions WHERE session_id = ? ORDER BY seq ASC',
+            [sessionId],
+          ))
+            {
+              'client_id': a['client_id'],
+              'seq': a['seq'],
+              'user_id': a['user_id'],
+              'player_id': a['player_id'],
+              'action_json': a['action_json'],
+              'created_at': a['created_at'],
+            },
+        ];
+        db.execute(
+          'INSERT INTO deleted_sessions '
+          '(id, owner_id, deleted_at, deleted_by, title, group_name, group_id, '
+          'started_at, settled_at, payload, members_json, poker_actions_json) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+          'ON CONFLICT(id) DO UPDATE SET '
+          'owner_id = excluded.owner_id, '
+          'deleted_at = excluded.deleted_at, '
+          'deleted_by = excluded.deleted_by, '
+          'title = COALESCE(excluded.title, deleted_sessions.title), '
+          'group_name = COALESCE(excluded.group_name, deleted_sessions.group_name), '
+          'group_id = COALESCE(excluded.group_id, deleted_sessions.group_id), '
+          'started_at = COALESCE(excluded.started_at, deleted_sessions.started_at), '
+          'settled_at = COALESCE(excluded.settled_at, deleted_sessions.settled_at), '
+          'payload = COALESCE(excluded.payload, deleted_sessions.payload), '
+          'members_json = COALESCE(excluded.members_json, deleted_sessions.members_json), '
+          'poker_actions_json = COALESCE(excluded.poker_actions_json, deleted_sessions.poker_actions_json)',
+          [
+            sessionId,
+            ownerId,
+            now,
+            deletedBy ?? ownerId,
+            r['title'],
+            r['group_name'],
+            r['group_id'],
+            r['started_at'],
+            r['settled_at'],
+            r['payload'],
+            jsonEncode(members),
+            pokerActions.isEmpty ? null : jsonEncode(pokerActions),
+          ],
+        );
+      } else {
+        // 未上傳過都記低 tombstone：之後排隊嘅舊上傳會回 410，唔會整返出嚟。
+        db.execute(
+          'INSERT OR IGNORE INTO deleted_sessions (id, owner_id, deleted_at, deleted_by) '
+          'VALUES (?, ?, ?, ?)',
+          [sessionId, ownerId, now, deletedBy ?? ownerId],
+        );
+      }
       liveSeats.release(sessionId);
       db.execute(
           'DELETE FROM session_members WHERE session_id = ?', [sessionId]);

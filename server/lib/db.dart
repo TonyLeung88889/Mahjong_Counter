@@ -209,7 +209,8 @@ CREATE TABLE IF NOT EXISTS live_seats (
   db.execute(
     'CREATE INDEX IF NOT EXISTS live_seats_session ON live_seats(session_id)',
   );
-  // 1.0.5：刪咗嘅牌局（tombstone）：舊機／離線排隊嘅上傳唔會再整返出嚟。
+  // 1.0.5：刪咗嘅牌局（tombstone + 封存快照）：
+  // 舊機／離線排隊嘅上傳唔會再整返出嚟，同時保留完整牌局紀錄俾 Admin 稽核／還原。
   db.execute('''
 CREATE TABLE IF NOT EXISTS deleted_sessions (
   id TEXT PRIMARY KEY,
@@ -217,6 +218,15 @@ CREATE TABLE IF NOT EXISTS deleted_sessions (
   deleted_at INTEGER NOT NULL
 );
 ''');
+  _addColumnIfMissing(db, 'deleted_sessions', 'deleted_by', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'title', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'group_name', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'group_id', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'started_at', 'INTEGER');
+  _addColumnIfMissing(db, 'deleted_sessions', 'settled_at', 'INTEGER');
+  _addColumnIfMissing(db, 'deleted_sessions', 'payload', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'members_json', 'TEXT');
+  _addColumnIfMissing(db, 'deleted_sessions', 'poker_actions_json', 'TEXT');
   // 1.0.7：枱主轉讓紀錄（只加唔改）。
   db.execute('''
 CREATE TABLE IF NOT EXISTS session_host_log (

@@ -178,9 +178,23 @@ void main() {
           await call('PUT', '/sessions/g1', body: upload([a.$2]), token: a.$1);
       expect(again.statusCode, 410);
       expect((await json(again))['code'], 'SESSION_DELETED');
-      // 刪多次都 OK（idempotent）
+      // 刪多次都 OK（idempotent），而且唔會洗走已封存嘅 payload
       expect(
           (await call('DELETE', '/sessions/g1', token: a.$1)).statusCode, 200);
+      final archived = db.select(
+        'SELECT owner_id, deleted_by, title, payload, members_json '
+        'FROM deleted_sessions WHERE id = ?',
+        ['g1'],
+      ).single;
+      expect(archived['owner_id'], a.$2);
+      expect(archived['deleted_by'], a.$2);
+      expect(archived['title'], '週五局');
+      expect(archived['payload'], isNotNull);
+      expect(jsonDecode(archived['payload'] as String)['title'], '週五局');
+      expect(
+        jsonDecode(archived['members_json'] as String),
+        containsAll([a.$2, b.$2]),
+      );
     });
 
     test('未登入 401；id 唔啱 400', () async {

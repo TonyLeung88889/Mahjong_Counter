@@ -134,6 +134,7 @@ void main() {
     ('GET', '/admin/sessions'),
     ('GET', '/admin/sessions/x'),
     ('DELETE', '/admin/sessions/x'),
+    ('POST', '/admin/sessions/x/restore'),
     ('POST', '/admin/sessions/x/release-lock'),
     ('GET', '/admin/groups'),
     ('GET', '/admin/groups/x'),
@@ -193,6 +194,7 @@ void main() {
       ('POST', '/admin/users/x/premium'),
       ('DELETE', '/admin/users/x'),
       ('DELETE', '/admin/sessions/x'),
+      ('POST', '/admin/sessions/x/restore'),
       ('PATCH', '/admin/groups/x'),
       ('DELETE', '/admin/groups/x'),
       ('PATCH', '/admin/db/tables/users/rows/1'),
@@ -421,6 +423,33 @@ void main() {
       final o = await json(await call('GET', '/admin/overview', token: t));
       expect(o['users'], 2);
       expect(o['games'], 0);
+
+      // 軟刪除封存：Admin 睇到封存清單同詳情，並可還原（普通用戶 404）
+      expect(
+          (await call('GET', '/admin/sessions?status=deleted', token: u))
+              .statusCode,
+          404);
+      expect(
+          (await call('POST', '/admin/sessions/g1/restore', token: u))
+              .statusCode,
+          404);
+      final delList = await json(
+          await call('GET', '/admin/sessions?status=deleted', token: t));
+      final delItem = (delList['sessions'] as List).single as Map;
+      expect(delItem['id'], 'g1');
+      expect(delItem['deleted'], isTrue);
+      expect(delItem['restorable'], isTrue);
+      final delDetail =
+          await json(await call('GET', '/admin/sessions/g1', token: t));
+      expect(delDetail['deleted'], isTrue);
+      expect(delDetail['payload']['title'], '週五局');
+
+      final restore =
+          await call('POST', '/admin/sessions/g1/restore', token: t);
+      expect(restore.statusCode, 200);
+      expect(db.select('SELECT 1 FROM deleted_sessions'), isEmpty);
+      expect((await call('GET', '/sessions/g1', token: u)).statusCode, 200);
+      expect(auditFor(db, 'session.restore')['target'], 'g1');
     });
   });
 

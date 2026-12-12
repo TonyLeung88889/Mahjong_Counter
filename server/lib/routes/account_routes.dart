@@ -40,7 +40,8 @@ extension AccountRoutes on Api {
 
       // 自己開／有份嘅牌局：有其他參與者 → 匿名化保留流水；淨自己 → tombstone 刪走
       final involved = db.select(
-        'SELECT g.id, g.owner_id, g.payload FROM game_sessions g '
+        'SELECT g.id, g.owner_id, g.title, g.group_name, g.group_id, '
+        'g.started_at, g.settled_at, g.payload FROM game_sessions g '
         'INNER JOIN session_members m ON m.session_id = g.id WHERE m.user_id = ?',
         [uid],
       );
@@ -53,11 +54,26 @@ extension AccountRoutes on Api {
         );
         if (others.isEmpty) {
           db.execute(
-            'INSERT OR IGNORE INTO deleted_sessions (id, owner_id, deleted_at) '
-            'VALUES (?, ?, ?)',
-            [id, owned ? uid : '', now],
+            'INSERT OR IGNORE INTO deleted_sessions '
+            '(id, owner_id, deleted_at, deleted_by, title, group_name, group_id, '
+            'started_at, settled_at, payload, members_json) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+              id,
+              owned ? uid : '',
+              now,
+              'account_delete',
+              r['title'],
+              r['group_name'],
+              r['group_id'],
+              r['started_at'],
+              r['settled_at'],
+              r['payload'],
+              jsonEncode([uid]),
+            ],
           );
           db.execute('DELETE FROM session_members WHERE session_id = ?', [id]);
+          db.execute('DELETE FROM poker_actions WHERE session_id = ?', [id]);
           db.execute('DELETE FROM game_sessions WHERE id = ?', [id]);
           continue;
         }
