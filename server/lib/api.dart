@@ -2348,7 +2348,7 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
     if (amount is! num || amount <= 0) {
       return SessionUpload.error('轉帳金額要大過 0');
     }
-    final rounded = ((amount as num) * 10).round() / 10;
+    final rounded = (amount * 10).round() / 10;
     if (rounded <= 0) {
       return SessionUpload.error('轉帳金額要大過 0');
     }

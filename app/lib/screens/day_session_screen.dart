@@ -442,7 +442,7 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                       children: [
                         Expanded(child: Text(p.name)),
                         Text(
-                          '${(nets[p.id] ?? 0) >= 0 ? '+${nets[p.id] ?? 0}' : '${nets[p.id] ?? 0}'}',
+                          (nets[p.id] ?? 0) >= 0 ? '+${nets[p.id] ?? 0}' : '${nets[p.id] ?? 0}',
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
                             color: (nets[p.id] ?? 0) >= 0

@@ -123,7 +123,7 @@ void main() {
 
       final analytics = await AnalyticsService(gameRepo).analyzeAll();
       expect(analytics.totalHands, 1);
-      expect(analytics.players.any((m) => m.playerId == 'p1' && m.wins == 1),
+      expect(analytics.players.any((m) => m.playerId == 'p1' && m.huCount == 1),
           isTrue);
 
       final unsynced = await gameRepo.unsyncedSettledIds();
