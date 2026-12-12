@@ -43,8 +43,9 @@ void main() {
         {'me': 80, 'a': 20, 'b': -40, 'c': -60},
         mode: GameMode.hongKong,
         counts: {
+          // ScoreEngine 記自摸時 hu 與 zimo 同時 +1（共 3 糊，其中 2 次自摸）
           'me': const PlayerCounts(
-            hu: 1,
+            hu: 3,
             zimo: 2,
             chong: 1,
             dealerHands: 4,
@@ -59,7 +60,7 @@ void main() {
         {'me': -30, 'a': 10, 'b': 10, 'c': 10},
         mode: GameMode.hongKong,
         counts: {
-          'me': const PlayerCounts(hu: 0, zimo: 1, chong: 2, dealerHands: 2, dealerWins: 0),
+          'me': const PlayerCounts(hu: 1, zimo: 1, chong: 2, dealerHands: 2, dealerWins: 0),
         },
         handCount: 8,
       ),
@@ -87,7 +88,7 @@ void main() {
       expect(s.winRate, closeTo(2 / 3, 1e-9));
       expect(s.avgWin, 65); // (80+50)/2
       expect(s.avgLoss, -30);
-      expect(s.zimoRate, closeTo(3 / 6, 1e-9)); // zimo 3 / (hu3+zimo3)
+      expect(s.zimoRate, closeTo(3 / 6, 1e-9)); // zimo 3 / hu 6（hu 已含自摸）
       expect(s.chongRate, closeTo(3 / 24, 1e-9));
       expect(s.dealerContinueRate, closeTo(3 / 9, 1e-9));
       expect(s.recentPlacements.length, 3);

@@ -479,8 +479,8 @@ void main() {
       await old.close();
       final db = await AppDatabase.openAt(path);
       addTearDown(db.db.close);
-      // 而家 schema 係 v7（v5 剷 payme／fps；v6 圈子圖示；v7 預設玩法）
-      expect(await db.db.getVersion(), 11);
+      // 而家 schema 係最新 version（含 v5 剷 payme／fps、v6 圈子圖示、v7 預設玩法等）
+      expect(await db.db.getVersion(), AppDatabase.schemaVersion);
       for (final t in ['players', 'accounts']) {
         final cols = [
           for (final c in await db.db.rawQuery('PRAGMA table_info($t)'))

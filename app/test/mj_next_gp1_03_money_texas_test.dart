@@ -17,13 +17,14 @@ void main() {
 
   setUpAll(() {
     sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfi;
+    databaseFactory = databaseFactoryFfiNoIsolate;
   });
 
   setUp(() async {
     final path =
         '$inMemoryDatabasePath/money-tx-${DateTime.now().microsecondsSinceEpoch}';
     final db = await AppDatabase.openAt(path);
+    addTearDown(db.db.close);
     repo = GameRepository(db);
   });
 

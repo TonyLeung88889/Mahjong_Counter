@@ -64,11 +64,19 @@ void main() {
   bool switchOn(WidgetTester tester, String key) =>
       tester.widget<SwitchListTile>(find.byKey(Key(key))).value;
 
+  Future<void> expandAdvanced(WidgetTester tester) async {
+    final tile = find.byKey(const Key('setup-advanced-rules'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
   group('開枱設定', () {
     testWidgets('跑馬仔：開枱唔再揀詐糊／點讀；固定俾大 + 每馬加一個大', (tester) async {
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}));
       await tester.tap(find.text('跑馬仔'));
       await tester.pump();
+      await expandAdvanced(tester);
       expect(find.byKey(const Key('paoma-falsehu-horses')), findsNothing);
       expect(find.byKey(const Key('paoma-falsehu-bao')), findsNothing);
       expect(find.textContaining('出銃包三家'), findsNothing);
@@ -82,16 +90,19 @@ void main() {
 
     testWidgets('港麻：預設唔包；開咗包自摸預覽 ×3', (tester) async {
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}));
+      await expandAdvanced(tester);
       expect(switchOn(tester, 'hk-falsehu-bao'), isFalse);
-      expect(find.textContaining('每家 \$192，合共 \$576'), findsOneWidget);
+      // zimoRuleVersion 3（10番 $128）：自摸每家 $64，唔包合共 $192；包自摸每家 $192、合共 $576
+      expect(find.textContaining('每家 \$64，合共 \$192'), findsOneWidget);
       await tapSwitch(tester, 'hk-falsehu-bao');
       expect(switchOn(tester, 'hk-falsehu-bao'), isTrue);
-      expect(find.textContaining('炸糊包自摸：每家 \$576，合共 \$1728'), findsOneWidget);
+      expect(find.textContaining('（包自摸）：每家 \$192，合共 \$576'), findsOneWidget);
     });
 
     testWidgets('上次設定（包自摸）開枱時還原', (tester) async {
       await repo.saveLastRules(null, const RuleSet(falseHuBao: true));
       await pumpAt(tester, SetupScreen(repo: repo, onStarted: () {}));
+      await expandAdvanced(tester);
       expect(switchOn(tester, 'hk-falsehu-bao'), isTrue);
     });
   });

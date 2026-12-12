@@ -1219,7 +1219,7 @@ class _RoundPokerTable extends StatelessWidget {
         final w = constraints.maxWidth;
         final h = math.min(w * 1.08, 440.0).clamp(280.0, 440.0);
         const seatW = 92.0;
-        const seatH = 108.0;
+        const seatH = 122.0;
         final cx = w / 2;
         final cy = h / 2;
         final rx = (w / 2) - seatW / 2 - 4;
@@ -1598,12 +1598,12 @@ class _RoundSeatChip extends StatelessWidget {
               ),
               if (canSetButton)
                 SizedBox(
-                  height: 22,
+                  height: 20,
                   child: TextButton(
                     key: Key('set-button-$index'),
                     style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
-                      minimumSize: const Size(0, 22),
+                      minimumSize: const Size(0, 20),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       visualDensity: VisualDensity.compact,
                     ),
@@ -1616,12 +1616,12 @@ class _RoundSeatChip extends StatelessWidget {
                 ),
               if (canRebuy)
                 SizedBox(
-                  height: 24,
+                  height: 22,
                   child: TextButton(
                     key: Key('seat-rebuy-$index'),
                     style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
-                      minimumSize: const Size(0, 24),
+                      minimumSize: const Size(0, 22),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       visualDensity: VisualDensity.compact,
                       foregroundColor: AppColors.feltDeep,

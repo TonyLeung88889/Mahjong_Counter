@@ -244,7 +244,11 @@ void main() {
             body: Column(
               children: [
                 const LegalNoticeBanner(compact: true),
-                Expanded(child: TechnicalAnalysisView(report: report)),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: TechnicalAnalysisView(report: report),
+                  ),
+                ),
               ],
             ),
           ),
@@ -252,7 +256,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('純屬私人社交計分'), findsOneWidget);
+      expect(find.textContaining('親友社交計分'), findsOneWidget);
       expect(find.textContaining('上家勝率分析'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

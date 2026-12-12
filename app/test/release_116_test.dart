@@ -38,7 +38,7 @@ void main() {
     final db = await AppDatabase.openAt(inMemoryDatabasePath);
     addTearDown(db.db.close);
     repo = GameRepository(db);
-    expect(await db.db.getVersion(), 11);
+    expect(await db.db.getVersion(), AppDatabase.schemaVersion);
   });
 
   group('自訂快捷玩法', () {
