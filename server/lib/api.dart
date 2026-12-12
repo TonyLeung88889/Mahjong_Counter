@@ -23,6 +23,7 @@ import 'billing/rtdn_auth.dart';
 import 'billing/store_clients.dart';
 import 'mail/mailer.dart';
 import 'push/push_sender.dart';
+import 'security/sanitizer.dart';
 import 'sessions/live_seats.dart';
 import 'web/web_app.dart';
 import 'web/web_session.dart';
@@ -295,6 +296,7 @@ class Api {
   Map<String, String> get _headers => {
         'content-type': 'application/json; charset=utf-8',
         ..._corsHeaders,
+        ...apiSecurityHeaders,
       };
 
   Response _json(Object? body, {int status = 200}) => Response(status,
@@ -307,6 +309,23 @@ class Api {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 有上限讀取 JSON 請求體（預設 64 KB），防範記憶體耗盡 DoS。
+  Future<(Map<String, dynamic>?, Response?)> _readJsonBody(
+    Request request, {
+    int maxBytes = maxJsonBodyBytes,
+  }) async {
+    final bytes = await _readLimited(request, maxBytes);
+    if (bytes == null) {
+      return (null, _json({'error': '請求資料太大'}, status: 413));
+    }
+    final raw = utf8.decode(bytes, allowMalformed: true);
+    final parsed = _body(request, raw);
+    if (parsed == null) {
+      return (null, _json({'error': 'JSON 無效'}, status: 400));
+    }
+    return (parsed, null);
   }
 
   String? _userId(Request request) {
@@ -375,11 +394,12 @@ class Api {
   /// 註冊：一定要電郵；開帳號同時寄驗證碼。驗證咗先用得網上功能。
   /// 冇設定寄信就唔開（503），寄唔到就唔留低個帳號。
   Future<Response> _register(Request request) async {
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
-    final username = (body['username'] as String? ?? '').trim().toLowerCase();
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
+    final username = (body!['username'] as String? ?? '').trim().toLowerCase();
     final password = body['password'] as String? ?? '';
-    final displayName = (body['displayName'] as String? ?? username).trim();
+    final displayName =
+        sanitizeSingleLine(body['displayName'] as String? ?? username, maxLength: 40);
     final rawEmail = body['email'] as String? ?? '';
     if (username.length < minUsernameLength ||
         password.length < minPasswordLength) {
@@ -447,10 +467,10 @@ VALUES (?, ?, ?, '', ?, ?)
   /// 登入：Email（或舊客戶端用戶名）+ 密碼。錯就一律「Email 或密碼錯誤」（唔透露有冇
   /// 呢個帳號）；連續錯會逐步加長等候（429 + retryAfter）。
   Future<Response> _login(Request request) async {
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
     final identifier =
-        ((body['identifier'] ?? body['username']) as String? ?? '').trim();
+        ((body!['identifier'] ?? body['username']) as String? ?? '').trim();
     final password = body['password'] as String? ?? '';
     final isEmail = identifier.contains('@');
     final accountKey =
@@ -533,10 +553,13 @@ VALUES (?, ?, ?, '', ?, ?)
   Future<Response> _updateMe(Request request) async {
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
     // 舊版 App 仲會傳 payme／fps：唔認識嘅欄一律忽略。
-    final displayName = (body['displayName'] as String?)?.trim();
+    final rawDisplay = body!['displayName'] as String?;
+    final displayName = rawDisplay == null
+        ? null
+        : sanitizeSingleLine(rawDisplay, maxLength: 40);
     if (displayName != null && displayName.isNotEmpty) {
       db.execute(
         'UPDATE users SET display_name = ? WHERE id = ?',
@@ -933,11 +956,26 @@ WHERE f.user_id = ? AND f.status = 'pending'
   Future<Response> _accept(Request request) async {
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
-    final other = body['userId'] as String? ?? '';
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
+    final other = (body!['userId'] as String? ?? '').trim();
+    if (!_idPattern.hasMatch(other) || other == id) {
+      return _json({'error': '用戶 id 無效'}, status: 400);
+    }
+    if (_blockedEither(id).contains(other)) {
+      return _json({'error': '無法接受此好友邀請'}, status: 403);
+    }
+    // 資安防護（IDOR 修復）：必須確認對方確實有發出 pending 邀請先可以接受
+    final pending = db.select(
+      "SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ? AND status = 'pending'",
+      [other, id],
+    );
+    if (pending.isEmpty) {
+      return _json({'error': '搵唔到待處理嘅好友邀請', 'code': 'NO_PENDING_INVITE'}, status: 404);
+    }
+    final now = _clock().millisecondsSinceEpoch;
     db.execute(
-      "UPDATE friends SET status = 'accepted' WHERE user_id = ? AND friend_id = ?",
+      "UPDATE friends SET status = 'accepted' WHERE user_id = ? AND friend_id = ? AND status = 'pending'",
       [other, id],
     );
     db.execute(
@@ -945,7 +983,7 @@ WHERE f.user_id = ? AND f.status = 'pending'
 INSERT OR REPLACE INTO friends (user_id, friend_id, status, created_at)
 VALUES (?, ?, 'accepted', ?)
 ''',
-      [id, other, DateTime.now().millisecondsSinceEpoch],
+      [id, other, now],
     );
     return _json({'ok': true});
   }
@@ -1256,10 +1294,9 @@ VALUES (?, ?, 'accepted', ?)
   Future<Response> _joinByCode(Request request) async {
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
-    final raw = await request.readAsString();
-    final body = _body(request, raw);
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
-    final code = (body['code'] as String?)?.trim().toUpperCase() ?? '';
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
+    final code = (body!['code'] as String?)?.trim().toUpperCase() ?? '';
     if (!RegExp(r'^[A-Z0-9]{4,8}$').hasMatch(code)) {
       return _json({'error': '房間碼無效'}, status: 400);
     }
@@ -1275,6 +1312,9 @@ VALUES (?, ?, 'accepted', ?)
       return _json({'error': '搵唔到呢個房間碼', 'code': 'BAD_CODE'}, status: 404);
     }
     final r = rows.first;
+    if (_blockedEither(id).contains(r['owner_id'] as String)) {
+      return _json({'error': '搵唔到呢個房間碼', 'code': 'BAD_CODE'}, status: 404);
+    }
     final payload =
         jsonDecode(r['payload'] as String) as Map<String, dynamic>;
     if (payload['live'] != true || r['updated_at'] == null) {

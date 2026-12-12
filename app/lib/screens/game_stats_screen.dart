@@ -3,9 +3,10 @@ import 'package:scoring/scoring.dart';
 
 import '../theme.dart';
 import '../widgets/format.dart';
+import '../widgets/technical_analysis_view.dart';
 
 /// 牌局統計：每人食糊／自摸／出銃同淨額（換人前後各計自己坐嗰啲鋪；
-/// 一砲多響每個贏家各一次食糊、出銃者計一次）。純本機計，免費版都有。
+/// 一砲多響每個贏家各一次食糊、出銃者計一次），並整合「技術分析 & 上家」。純本機計，免費版都有。
 class GameStatsScreen extends StatelessWidget {
   const GameStatsScreen({super.key, required this.session});
   final GameSession session;
@@ -14,26 +15,48 @@ class GameStatsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final stats = computeGameStats(session);
     final rows = [...stats.players]..sort((a, b) => b.net.compareTo(a.net));
-    return Scaffold(
-      backgroundColor: AppColors.paper,
-      appBar: AppBar(title: Text('統計 · ${session.title}')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              _Pill('${stats.hands} 鋪'),
-              if (stats.draws > 0) _Pill('流局 ${stats.draws}'),
-              if (stats.falseHus > 0) _Pill('炸糊 ${stats.falseHus}'),
+    final techReport = analyzeSessions([session]);
+    final pokerReport =
+        session.rules.isPoker ? analyzePokerSessions([session]) : null;
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: AppColors.paper,
+        appBar: AppBar(
+          title: Text('統計 · ${session.title}'),
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: '基本統計'),
+              Tab(text: '技術分析 & 上家'),
             ],
           ),
-          const SizedBox(height: 12),
-          const _HeaderRow(),
-          const Divider(height: 1),
-          for (final p in rows) _StatRow(p),
-        ],
+        ),
+        body: TabBarView(
+          children: [
+            ListView(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    _Pill('${stats.hands} 鋪'),
+                    if (stats.draws > 0) _Pill('流局 ${stats.draws}'),
+                    if (stats.falseHus > 0) _Pill('炸糊 ${stats.falseHus}'),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const _HeaderRow(),
+                const Divider(height: 1),
+                for (final p in rows) _StatRow(p),
+              ],
+            ),
+            TechnicalAnalysisView(
+              report: techReport,
+              pokerReport: pokerReport,
+            ),
+          ],
+        ),
       ),
     );
   }

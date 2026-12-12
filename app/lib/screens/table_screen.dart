@@ -10,6 +10,7 @@ import '../state/game_controller.dart';
 import '../widgets/avatar.dart';
 import '../sync/sync_controller.dart';
 import '../widgets/ledger_format.dart';
+import '../widgets/mahjong_cross_layout.dart';
 import '../widgets/player_picker.dart' show busyLabel;
 import '../widgets/ui.dart';
 import '../billing/entitlement_service.dart';
@@ -193,88 +194,11 @@ class TableScreen extends StatelessWidget {
                 ),
               ),
             Expanded(
-              // 矮機／大字：位唔夠就俾四個位捲，唔會壓扁到爆字
-              child: _MinHeight(
-                minHeight: 2 * _seatMinHeight(context),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _SeatCard(
-                                wind: seatWind(0),
-                                standing: standings[players[0].id]!,
-                                avatar: game.avatars[players[0].id],
-                                replaced: game.session
-                                    .swapInto(players[0].id)
-                                    ?.outgoing
-                                    .name,
-                                onLongPress: game.locked
-                                    ? null
-                                    : () =>
-                                        showSwapSheet(context, game, seat: 0),
-                              ),
-                            ),
-                            Expanded(
-                              child: _SeatCard(
-                                wind: seatWind(1),
-                                standing: standings[players[1].id]!,
-                                avatar: game.avatars[players[1].id],
-                                replaced: game.session
-                                    .swapInto(players[1].id)
-                                    ?.outgoing
-                                    .name,
-                                onLongPress: game.locked
-                                    ? null
-                                    : () =>
-                                        showSwapSheet(context, game, seat: 1),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _SeatCard(
-                                wind: seatWind(2),
-                                standing: standings[players[2].id]!,
-                                avatar: game.avatars[players[2].id],
-                                replaced: game.session
-                                    .swapInto(players[2].id)
-                                    ?.outgoing
-                                    .name,
-                                onLongPress: game.locked
-                                    ? null
-                                    : () =>
-                                        showSwapSheet(context, game, seat: 2),
-                              ),
-                            ),
-                            Expanded(
-                              child: _SeatCard(
-                                wind: seatWind(3),
-                                standing: standings[players[3].id]!,
-                                avatar: game.avatars[players[3].id],
-                                replaced: game.session
-                                    .swapInto(players[3].id)
-                                    ?.outgoing
-                                    .name,
-                                onLongPress: game.locked
-                                    ? null
-                                    : () =>
-                                        showSwapSheet(context, game, seat: 3),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              // 十字型（+）牌桌佈局：上對家、左上家、右下家、下自家，中央支援「↺ 轉視角」
+              child: _CrossMahjongTable(
+                game: game,
+                players: players,
+                standings: standings,
               ),
             ),
             _RecentPreview(game: game),
@@ -481,10 +405,110 @@ class _LiveConflictBannerState extends State<_LiveConflictBanner> {
   }
 }
 
+/// 十字型（+）牌桌區域：支援旋轉視角切換自家底部座位，窄屏與大字體自動捲動零溢位。
+class _CrossMahjongTable extends StatefulWidget {
+  const _CrossMahjongTable({
+    required this.game,
+    required this.players,
+    required this.standings,
+  });
+
+  final GameController game;
+  final List<Player> players;
+  final Map<String, PlayerStanding> standings;
+
+  @override
+  State<_CrossMahjongTable> createState() => _CrossMahjongTableState();
+}
+
+class _CrossMahjongTableState extends State<_CrossMahjongTable> {
+  int _bottomSeat = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final slots = MahjongCrossSlots.fromBottom(_bottomSeat);
+
+    Widget seatFor(int idx, String role) {
+      final p = widget.players[idx];
+      return _SeatCard(
+        wind: seatWind(idx),
+        roleLabel: role,
+        standing: widget.standings[p.id]!,
+        avatar: widget.game.avatars[p.id],
+        replaced: widget.game.session.swapInto(p.id)?.outgoing.name,
+        onLongPress: widget.game.locked
+            ? null
+            : () => showSwapSheet(context, widget.game, seat: idx),
+      );
+    }
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: MahjongCrossGrid(
+          key: const Key('mahjong-cross-table'),
+          gap: 8,
+          topSeat: seatFor(slots.top, '對家'),
+          leftSeat: seatFor(slots.left, '上家'),
+          rightSeat: seatFor(slots.right, '下家'),
+          bottomSeat: seatFor(slots.bottom, '自家'),
+          center: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0x990A241E),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AppColors.gold.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '第${widget.game.hands.length}鋪',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.goldSoft,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                InkWell(
+                  key: const Key('mahjong-rotate-perspective'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () =>
+                      setState(() => _bottomSeat = (_bottomSeat + 1) % 4),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '↺ 轉視角',
+                        style: TextStyle(
+                          color: AppColors.gold,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SeatCard extends StatelessWidget {
   const _SeatCard({
     required this.wind,
     required this.standing,
+    this.roleLabel,
     this.avatar,
     this.replaced,
     this.onLongPress,
@@ -494,6 +518,9 @@ class _SeatCard extends StatelessWidget {
 
   /// 座位：東／南／西／北。
   final String wind;
+
+  /// 相對方位：自家／上家／對家／下家。
+  final String? roleLabel;
 
   /// 中途入替：原本坐呢個位嘅人。
   final String? replaced;
@@ -509,14 +536,14 @@ class _SeatCard extends StatelessWidget {
               onLongPress!();
             },
       child: Container(
-        margin: const EdgeInsets.all(6),
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: const Color(0xCC0E2F27),
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppColors.gold.withValues(alpha: 0.45)),
         ),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -524,23 +551,23 @@ class _SeatCard extends StatelessWidget {
                 PlayerAvatar(
                   name: standing.player.name,
                   bytes: avatar,
-                  size: 40,
+                  size: 28,
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 6),
                 Container(
                   key: ValueKey('seat-wind-$wind'),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  margin: const EdgeInsets.only(right: 6),
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  margin: const EdgeInsets.only(right: 4),
                   decoration: BoxDecoration(
                     color: AppColors.gold.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(5),
                   ),
                   child: Text(
                     wind,
                     style: const TextStyle(
                       color: Color(0xFF0E2F27),
-                      fontSize: 13,
+                      fontSize: 11,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -552,39 +579,38 @@ class _SeatCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 16,
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
               ],
             ),
-            if (replaced != null)
+            if (roleLabel != null || replaced != null)
               Padding(
-                padding: const EdgeInsets.only(top: 4),
+                padding: const EdgeInsets.only(top: 2),
                 child: Text(
-                  '替 $replaced',
+                  [
+                    if (roleLabel != null) roleLabel!,
+                    if (replaced != null) '替 $replaced',
+                  ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.gold, fontSize: 12),
+                  style: const TextStyle(color: AppColors.gold, fontSize: 10),
                 ),
               ),
-            Expanded(
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.bottomLeft,
-                  child: MoneyText(standing.net, light: true, size: 30),
-                ),
-              ),
-            ),
             const SizedBox(height: 6),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: MoneyText(standing.net, light: true, size: 22),
+            ),
+            const SizedBox(height: 4),
             Text(
               '糊${standing.hu} 銃${standing.chong} 摸${standing.zimo}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Color(0xCCE8D3A8), fontSize: 12),
+              style: const TextStyle(color: Color(0xCCE8D3A8), fontSize: 11),
             ),
           ],
         ),
@@ -649,27 +675,7 @@ class _RecentPreview extends StatelessWidget {
   }
 }
 
-/// 一個座位卡最少要幾高（跟字體大細）。
-double _seatMinHeight(BuildContext context) {
-  final k = MediaQuery.textScalerOf(context).scale(100) / 100;
-  return 72 + 96 * k;
-}
 
-/// 夠高就照填滿；唔夠高就用最少高度再俾佢捲。
-class _MinHeight extends StatelessWidget {
-  const _MinHeight({required this.minHeight, required this.child});
-  final double minHeight;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) => box.maxHeight >= minHeight
-            ? child
-            : SingleChildScrollView(
-                child: SizedBox(height: minHeight, child: child),
-              ),
-      );
-}
 
 /// 枱主睇／複製房間碼（同步後先有；未有就喺背景再攞）。
 class _JoinCodeBanner extends StatefulWidget {

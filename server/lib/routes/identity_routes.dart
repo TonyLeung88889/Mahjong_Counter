@@ -86,10 +86,17 @@ extension IdentityRoutes on Api {
   /// 經 /auth/apple 交返嚟驗。
   Future<Response> _appleWebCallback(Request request) async {
     final pkg = androidPackage;
-    if (pkg == null) return _json({'code': 'NOT_CONFIGURED'}, status: 503);
-    final form = await request.readAsString();
+    if (pkg == null || !isValidAndroidPackage(pkg)) {
+      return _json({'code': 'NOT_CONFIGURED'}, status: 503);
+    }
+    final rawBytes = await _readLimited(request, maxAppleCallbackBytes);
+    if (rawBytes == null) {
+      return _json({'error': '表單太大'}, status: 413);
+    }
+    final form = utf8.decode(rawBytes, allowMalformed: true);
+    final safeQuery = sanitizeAppleCallbackQuery(form);
     return Response.found(
-      'intent://callback?$form#Intent;package=$pkg;'
+      'intent://callback?$safeQuery#Intent;package=$pkg;'
       'scheme=signinwithapple;end',
     );
   }
@@ -113,8 +120,8 @@ extension IdentityRoutes on Api {
   /// POST /auth/google、/auth/apple：已連結就登入；未見過就用供應商電郵開
   /// 新帳號（電郵已有帳號 → 409，請登入嗰個帳號再連結）。
   Future<Response> _socialLogin(Request request, String provider) async {
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
     final (id, error) = await _verifyBody(provider, body);
     if (error != null) return error;
     var userId = _identityOwner(provider, id!.subject);
@@ -171,7 +178,7 @@ extension IdentityRoutes on Api {
   /// 開新帳號（冇密碼：password_hash 留空，只可以用外部登入）。
   String _createSocialUser(VerifiedIdentity id, String? displayName) {
     final userId = newId();
-    final name = (displayName ?? id.name ?? '').trim();
+    final name = sanitizeSingleLine(displayName ?? id.name ?? '', maxLength: 40);
     final username = _freeUsername(id);
     db.execute(
       '''

@@ -46,11 +46,15 @@ class LocalPokerState {
     Set<String>? toAct,
     this.actionSeq = 0,
     List<int>? straddleSeats,
+    List<PokerTelemetryAction>? handActions,
+    List<String>? handActiveSeatIds,
   })  : stoodUp = stoodUp ?? {},
         contributions = contributions ?? {},
         betThisStreet = betThisStreet ?? {},
         toAct = toAct ?? {},
-        straddleSeats = List<int>.from(straddleSeats ?? const []);
+        straddleSeats = List<int>.from(straddleSeats ?? const []),
+        handActions = List<PokerTelemetryAction>.from(handActions ?? const []),
+        handActiveSeatIds = List<String>.from(handActiveSeatIds ?? const []);
 
   int buttonIndex;
   int actingIndex;
@@ -82,6 +86,12 @@ class LocalPokerState {
 
   /// 呢手已 post 嘅 straddle 座位（順序 = UTG, UTG+1…）。
   List<int> straddleSeats;
+
+  /// 呢手行動遙測（GGPoker Smart HUD 用，結束一手時寫入 pkmeta:）。
+  List<PokerTelemetryAction> handActions;
+
+  /// 呢手開局時在座（未 stoodUp）玩家 id 順序。
+  List<String> handActiveSeatIds;
 
   factory LocalPokerState.initial({
     required List<String> seatIds,
@@ -119,6 +129,8 @@ class LocalPokerState {
         'street': street,
         'actionSeq': actionSeq,
         'straddleSeats': straddleSeats,
+        'handActions': [for (final a in handActions) a.toJson()],
+        'handActiveSeatIds': handActiveSeatIds,
       };
 
   factory LocalPokerState.fromJson(Map<String, dynamic> j) => LocalPokerState(
@@ -163,6 +175,15 @@ class LocalPokerState {
         straddleSeats: [
           for (final x in (j['straddleSeats'] as List? ?? const []))
             (x as num).toInt(),
+        ],
+        handActions: [
+          for (final x in (j['handActions'] as List? ?? const []))
+            if (PokerTelemetryAction.fromJson(x) != null)
+              PokerTelemetryAction.fromJson(x)!,
+        ],
+        handActiveSeatIds: [
+          for (final x in (j['handActiveSeatIds'] as List? ?? const []))
+            x.toString(),
         ],
       );
 

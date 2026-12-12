@@ -9,12 +9,15 @@ import 'package:http/http.dart' as http;
 import 'package:mailer/mailer.dart' as smtp;
 import 'package:mailer/smtp_server.dart' as smtp;
 
+import '../security/sanitizer.dart';
+
 class OutgoingEmail {
-  const OutgoingEmail({
-    required this.to,
-    required this.subject,
+  OutgoingEmail({
+    required String to,
+    required String subject,
     required this.text,
-  });
+  })  : to = sanitizeEmailHeader(to),
+        subject = sanitizeEmailHeader(subject);
   final String to;
   final String subject;
   final String text;

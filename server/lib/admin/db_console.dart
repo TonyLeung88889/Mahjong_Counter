@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../db.dart';
 import '../auth/usernames.dart';
+import '../security/sanitizer.dart';
 import 'redaction.dart';
 
 /// 唯讀 SQL 最多回幾多行。
@@ -94,8 +95,8 @@ class DbConsole {
         cols.where((c) => !redactedColumns.contains(c.toLowerCase()));
     final where = q == null || q.isEmpty
         ? ''
-        : 'WHERE ${searchable.map((c) => 'CAST("$c" AS TEXT) LIKE ?1').join(' OR ')}';
-    final args = [if (where.isNotEmpty) '%$q%'];
+        : 'WHERE ${searchable.map((c) => 'CAST("$c" AS TEXT) LIKE ?1 ESCAPE \'\\\'').join(' OR ')}';
+    final args = [if (where.isNotEmpty) '%${escapeSqlLike(q)}%'];
     final total = db
         .select('SELECT COUNT(*) AS n FROM "$table" $where', args)
         .first['n'] as int;
@@ -229,11 +230,19 @@ class DbConsole {
     }
   }
 
-  /// 寫入 SQL：先自動備份，再執行。唔准掂操作紀錄表。回 (備份檔名, 改咗幾多行)。
+  static final _dangerousSql = RegExp(
+    r'\b(ATTACH|DETACH|LOAD_EXTENSION|PRAGMA)\b',
+    caseSensitive: false,
+  );
+
+  /// 寫入 SQL：先自動備份，再執行。唔准掂操作紀錄表或危險指令。回 (備份檔名, 改咗幾多行)。
   (String, int) execute(String sql) {
     if (sql.trim().isEmpty) throw DbConsoleError('冇 SQL');
     if (_auditRef.hasMatch(sql)) {
       throw DbConsoleError('唔可以改操作紀錄', code: 'PROTECTED');
+    }
+    if (_dangerousSql.hasMatch(sql)) {
+      throw DbConsoleError('唔允許執行該類 SQL 指令', code: 'PROTECTED');
     }
     final backup = this.backup(label: 'pre-sql');
     try {

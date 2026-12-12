@@ -11,10 +11,12 @@ class PlayStyleCard extends StatelessWidget {
     super.key,
     required this.stats,
     this.title = '打法風格',
+    this.isPoker = false,
   });
 
   final PlayStyleStats stats;
   final String title;
+  final bool isPoker;
 
   @override
   Widget build(BuildContext context) {
@@ -71,20 +73,22 @@ class PlayStyleCard extends StatelessWidget {
                 '平均輸',
                 stats.avgLoss == null ? '—' : signedMoney(stats.avgLoss!),
               ),
-              _StatChip(
-                '自摸率',
-                stats.zimoRate == null ? '—' : percent(stats.zimoRate!),
-              ),
-              _StatChip(
-                '出銃率',
-                stats.chongRate == null ? '—' : percent(stats.chongRate!),
-              ),
-              _StatChip(
-                '連莊率',
-                stats.dealerContinueRate == null
-                    ? '—'
-                    : percent(stats.dealerContinueRate!),
-              ),
+              if (!isPoker) ...[
+                _StatChip(
+                  '自摸率',
+                  stats.zimoRate == null ? '—' : percent(stats.zimoRate!),
+                ),
+                _StatChip(
+                  '出銃率',
+                  stats.chongRate == null ? '—' : percent(stats.chongRate!),
+                ),
+                _StatChip(
+                  '連莊率',
+                  stats.dealerContinueRate == null
+                      ? '—'
+                      : percent(stats.dealerContinueRate!),
+                ),
+              ],
               _StatChip('場數', '${stats.games}'),
             ],
           ),

@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../security/sanitizer.dart';
 import 'redaction.dart';
 
 /// 經伺服器 CLI 做嘅操作嘅「操作者」。
@@ -93,9 +94,9 @@ class AuditLog {
   List<AuditEntry> list({int offset = 0, int limit = 50, String? q}) {
     final rows = db.select(
       'SELECT * FROM admin_audit_log '
-      '${q == null ? '' : 'WHERE action LIKE ?1 OR target LIKE ?1 OR admin_username LIKE ?1 '}'
+      '${q == null ? '' : r"WHERE action LIKE ?1 ESCAPE '\' OR target LIKE ?1 ESCAPE '\' OR admin_username LIKE ?1 ESCAPE '\' "}'
       'ORDER BY id DESC LIMIT ${limit.clamp(1, 200)} OFFSET ${offset < 0 ? 0 : offset}',
-      [if (q != null) '%$q%'],
+      [if (q != null) '%${escapeSqlLike(q)}%'],
     );
     return [
       for (final r in rows)

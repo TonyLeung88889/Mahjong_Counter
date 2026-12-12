@@ -23,6 +23,12 @@ enum PokerStreet { preflop, flop, turn, river, showdown }
 
 enum PokerActionType { fold, check, call, bet, raiseTo, allIn, postBlind, postAnte, postStraddle }
 
+/// Ante 模式（對照 TDA RP-11 / WSOP 標準）：
+/// - [none]：無 Ante
+/// - [bigBlindAnte]：大盲 Ante（由大盲單獨落一份死錢，預設 = 大盲；依 TDA RP-11 先落大盲再落 Ante）
+/// - [everyone]：傳統全枱每人落一份死錢 Ante（舊場相容）
+enum PokerAnteMode { none, bigBlindAnte, everyone }
+
 /// 開枱一次鎖定嘅設定。
 class PokerConfig {
   const PokerConfig({
@@ -36,6 +42,7 @@ class PokerConfig {
     this.smallBlind = 1,
     this.bigBlind = 2,
     this.ante = 0,
+    PokerAnteMode? anteMode,
     this.straddleEnabled = false,
     this.allowRebuy = true,
     this.currency = 'HKD',
@@ -43,7 +50,8 @@ class PokerConfig {
   })  : mode = mode ?? track ?? PokerMode.chips,
         buyInChips = buyInChips ?? chipsPerBuyIn ?? 1000,
         buyInMoneyCents = buyInMoneyCents ??
-            ((buyInMoney ?? 100) * 100);
+            ((buyInMoney ?? 100) * 100),
+        anteMode = anteMode ?? (ante > 0 ? PokerAnteMode.everyone : PokerAnteMode.none);
 
   final PokerMode mode;
   final PokerVariant variant;
@@ -52,6 +60,7 @@ class PokerConfig {
   final int smallBlind;
   final int bigBlind;
   final int ante;
+  final PokerAnteMode anteMode;
   final bool straddleEnabled;
   final bool allowRebuy;
   final String currency;
@@ -86,6 +95,13 @@ class PokerConfig {
     return '$sign\$$whole.$frac';
   }
 
+  /// 實際 Ante 金額：大盲 Ante 預設等於 bigBlind（如 ante > 0 則用 ante）。
+  int get effectiveAnteAmount => switch (anteMode) {
+        PokerAnteMode.none => 0,
+        PokerAnteMode.bigBlindAnte => ante > 0 ? ante : bigBlind,
+        PokerAnteMode.everyone => ante,
+      };
+
   Map<String, dynamic> toJson() => {
         'mode': mode == PokerMode.chips ? 'chips' : 'no_chips',
         'variant': 'texas_holdem',
@@ -97,6 +113,11 @@ class PokerConfig {
         'small_blind': smallBlind,
         'big_blind': bigBlind,
         'ante': ante,
+        'ante_mode': switch (anteMode) {
+          PokerAnteMode.none => 'none',
+          PokerAnteMode.bigBlindAnte => 'big_blind_ante',
+          PokerAnteMode.everyone => 'everyone',
+        },
         'straddle_enabled': straddleEnabled,
         'straddle_mode': 'doubling',
         'allow_rebuy': allowRebuy,
@@ -119,6 +140,18 @@ class PokerConfig {
     } else {
       moneyCents = 10000;
     }
+    final anteVal = (j['ante'] as num?)?.toInt() ?? 0;
+    final anteModeRaw = j['ante_mode']?.toString();
+    final PokerAnteMode parsedAnteMode;
+    if (anteModeRaw == 'big_blind_ante' || anteModeRaw == 'bigBlindAnte') {
+      parsedAnteMode = PokerAnteMode.bigBlindAnte;
+    } else if (anteModeRaw == 'everyone') {
+      parsedAnteMode = PokerAnteMode.everyone;
+    } else if (anteModeRaw == 'none') {
+      parsedAnteMode = PokerAnteMode.none;
+    } else {
+      parsedAnteMode = anteVal > 0 ? PokerAnteMode.everyone : PokerAnteMode.none;
+    }
     return PokerConfig(
       mode: modeRaw == 'no_chips' || modeRaw == 'hands' || modeRaw == 'noChips'
           ? PokerMode.noChips
@@ -127,7 +160,8 @@ class PokerConfig {
       buyInMoneyCents: moneyCents,
       smallBlind: (j['small_blind'] as num?)?.toInt() ?? 1,
       bigBlind: (j['big_blind'] as num?)?.toInt() ?? 2,
-      ante: (j['ante'] as num?)?.toInt() ?? 0,
+      ante: anteVal,
+      anteMode: parsedAnteMode,
       straddleEnabled: j['straddle_enabled'] == true,
       allowRebuy: j['allow_rebuy'] != false,
       currency: j['currency'] as String? ?? 'HKD',
@@ -188,6 +222,26 @@ SettleChipsResult settleChipsPokerSession({
   required List<PokerBuyIn> buyIns,
   required Map<String, int> finalChips,
 }) {
+  for (final b in buyIns) {
+    if (b.chips < 0 || b.moneyCents < 0) {
+      return const SettleChipsResult(
+        netMoneyCents: {},
+        cashoutCents: {},
+        ok: false,
+        error: '買入籌碼或金額唔可以係負數',
+      );
+    }
+  }
+  for (final e in finalChips.entries) {
+    if (e.value < 0) {
+      return const SettleChipsResult(
+        netMoneyCents: {},
+        cashoutCents: {},
+        ok: false,
+        error: '最終籌碼唔可以係負數',
+      );
+    }
+  }
   final totalBuyChips = <String, int>{};
   final totalBuyMoney = <String, int>{};
   for (final b in buyIns) {
@@ -589,23 +643,23 @@ PokerTableState startHand(
     p.allIn = false;
   }
 
-  void post(PokerPlayerState p, int amount, PokerActionType type) {
+  void post(
+    PokerPlayerState p,
+    int amount,
+    PokerActionType type, {
+    bool countsAsBet = true,
+  }) {
     final pay = amount > p.stack ? p.stack : amount;
     if (pay <= 0) return;
     p.stack -= pay;
-    p.betThisStreet += pay;
+    if (countsAsBet) {
+      p.betThisStreet += pay;
+      if (p.betThisStreet > s.currentBet) s.currentBet = p.betThisStreet;
+    }
     p.totalThisHand += pay;
     s.pot += pay;
     if (p.stack == 0) p.allIn = true;
-    if (p.betThisStreet > s.currentBet) s.currentBet = p.betThisStreet;
     s.log.add(PokerAction(playerId: p.playerId, type: type, amountChips: pay));
-  }
-
-  // ante
-  if (s.config.ante > 0) {
-    for (final p in s.activeSeats) {
-      post(p, s.config.ante, PokerActionType.postAnte);
-    }
   }
 
   final n = s.seats.length;
@@ -617,11 +671,34 @@ PokerTableState startHand(
   if (activeIdx.length < 2) {
     throw PokerEngineException('少於 2 人 active');
   }
-  // SB = next active after button
-  final sbIdx = _nextActiveIndex(s, s.buttonIndex, includeAllIn: true);
+  // WSOP / TDA 規則：2 人單挑（Heads-Up）由 Button 落小盲且翻牌前先行動；
+  // 3 人或以上則由 Button 下一位 active 落小盲。
+  final isHeadsUp = activeIdx.length == 2;
+  final sbIdx = isHeadsUp
+      ? (activeIdx.contains(s.buttonIndex)
+          ? s.buttonIndex
+          : _nextActiveIndex(s, s.buttonIndex, includeAllIn: true))
+      : _nextActiveIndex(s, s.buttonIndex, includeAllIn: true);
   final bbIdx = _nextActiveIndex(s, sbIdx, includeAllIn: true);
+
+  // 傳統全枱 Ante（死錢：只入彩池，唔計入 betThisStreet / currentBet）
+  if (s.config.anteMode == PokerAnteMode.everyone && s.config.ante > 0) {
+    for (final p in s.activeSeats) {
+      post(p, s.config.ante, PokerActionType.postAnte, countsAsBet: false);
+    }
+  }
+
   post(s.seats[sbIdx], s.config.smallBlind, PokerActionType.postBlind);
   post(s.seats[bbIdx], s.config.bigBlind, PokerActionType.postBlind);
+
+  // TDA RP-11 Big Blind Ante（Big-Blind-First）：先落大盲，再以剩餘籌碼落死錢 Ante
+  if (s.config.anteMode == PokerAnteMode.bigBlindAnte) {
+    final bba = s.config.effectiveAnteAmount;
+    if (bba > 0) {
+      post(s.seats[bbIdx], bba, PokerActionType.postAnte, countsAsBet: false);
+    }
+  }
+
   // 開局上一口加注幅度＝大盲（下一口加注至少加 BB，即 raiseTo ≥ 2×BB）
   s.lastRaiseSize = s.config.bigBlind;
 

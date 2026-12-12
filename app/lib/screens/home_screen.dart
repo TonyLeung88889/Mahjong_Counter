@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:scoring/scoring.dart';
 
+import '../data/day_session_repository.dart';
 import '../data/game_repository.dart';
 import '../data/models.dart';
 import '../main.dart';
@@ -13,6 +15,8 @@ import '../theme.dart';
 import '../widgets/avatar.dart';
 import '../widgets/live_games_section.dart';
 import '../widgets/ui.dart';
+import 'day_session_screen.dart';
+import 'day_session_setup_screen.dart';
 import 'ledger_screen.dart';
 import 'profile_screen.dart';
 import 'join_room_sheet.dart';
@@ -34,7 +38,10 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final DaySessionRepository _dayRepo =
+      DaySessionRepository(widget.repo.appDb, widget.repo);
   List<SessionSummary> _sessions = [];
+  List<DaySession> _daySessions = [];
   bool _loading = true;
   String _myName = '我';
   Uint8List? _myAvatar;
@@ -51,6 +58,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _reload() async {
     final list = await widget.repo.listSessions();
+    List<DaySession> days = const [];
+    try {
+      days = await _dayRepo.listAll();
+    } catch (_) {}
     final meId = await widget.repo.mePlayerId();
     final avatar = meId == null ? null : await widget.repo.avatarOf(meId);
     var name = widget.api.me?.displayName;
@@ -62,6 +73,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _sessions = list;
+      _daySessions = days;
       _myAvatar = avatar;
       _myName = name ?? '我';
       _loading = false;
@@ -209,6 +221,61 @@ class _HomeScreenState extends State<HomeScreen> {
               // 免費：完全唔顯示朋友相關（即時牌局係朋友功能）
               if (PremiumScope.unlocked(context))
                 LiveGamesSection(api: widget.api, repo: widget.repo),
+              if (_daySessions.isNotEmpty)
+                SizedBox(
+                  height: 78,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    itemCount: _daySessions.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, i) {
+                      final d = _daySessions[i];
+                      return PaperCard(
+                        key: ValueKey('day-session-${d.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => DaySessionScreen(
+                                dayId: d.id,
+                                dayRepo: _dayRepo,
+                                gameRepo: widget.repo,
+                              ),
+                            ),
+                          );
+                          await _reload();
+                        },
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              d.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0x991C140E),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -362,6 +429,28 @@ class _HomeScreenState extends State<HomeScreen> {
                 label: const Text('房間碼入房'),
               ),
             ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: FloatingActionButton.extended(
+              key: const Key('open-day-session'),
+              heroTag: 'open-day-session',
+              backgroundColor: AppColors.ink,
+              foregroundColor: AppColors.goldSoft,
+              onPressed: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => DaySessionSetupScreen(
+                      dayRepo: _dayRepo,
+                      gameRepo: widget.repo,
+                    ),
+                  ),
+                );
+                await _reload();
+              },
+              icon: const Icon(Icons.calendar_today_outlined),
+              label: const Text('開全日局'),
+            ),
+          ),
           FloatingActionButton.extended(
             heroTag: 'open-table',
             backgroundColor: AppColors.lacquer,

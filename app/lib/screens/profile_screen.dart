@@ -22,10 +22,12 @@ import '../widgets/format.dart';
 import '../widgets/mode_filter_bar.dart';
 import '../widgets/play_style_card.dart';
 import '../widgets/ui.dart';
+import '../stats/analytics_service.dart';
 import 'account_screen.dart';
 import 'friend_balances_screen.dart';
 import 'friends_screen.dart';
 import 'monthly_report_screen.dart';
+import 'technical_analysis_screen.dart';
 
 enum RecordView { sessions, monthly, yearly }
 
@@ -274,9 +276,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
             key: const Key('my-play-style'),
             stats: playStyleOf(meId, shown),
             title: '打法風格',
+            isPoker: _mode == ModeFilter.poker,
           ),
           const SizedBox(height: 12),
         ],
+        PaperCard(
+          key: const Key('profile-tech-analysis'),
+          onTap: () async {
+            final svc = AnalyticsService(widget.repo);
+            final filterMode = switch (_mode) {
+              ModeFilter.all => null,
+              ModeFilter.hongKong => GameMode.hongKong,
+              ModeFilter.paoma => GameMode.paoma,
+              ModeFilter.poker => GameMode.poker,
+            };
+            final sessions = await svc.loadAllSessions(mode: filterMode);
+            if (!context.mounted) return;
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TechnicalAnalysisScreen(
+                  sessions: sessions,
+                  initialPlayerId: meId,
+                  title: '全局技術分析與上家勝率',
+                ),
+              ),
+            );
+          },
+          child: const Row(
+            children: [
+              Icon(Icons.analytics_outlined, color: AppColors.lacquer),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '全局技術分析與上家勝率',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    Text(
+                      '逐鋪重放上家勝率、攻防評分及德州 Smart HUD',
+                      style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         if (summary == null || summary.games == 0)
           const PaperCard(child: Text('未有已找數嘅牌局'))
         else ...[

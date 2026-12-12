@@ -60,7 +60,15 @@ Handler webAppHandler(Directory root) {
     if (path == webAppPrefix) {
       return Response.movedPermanently('$webAppPrefix/');
     }
-    final rel = Uri.decodeComponent(path.substring(webAppPrefix.length + 1));
+    String rel;
+    try {
+      rel = Uri.decodeComponent(path.substring(webAppPrefix.length + 1));
+    } on ArgumentError {
+      return Response(400, body: '路徑編碼無效', headers: webSecurityHeaders);
+    }
+    if (rel.contains('\x00')) {
+      return Response(400, body: '路徑無效', headers: webSecurityHeaders);
+    }
     var file =
         File(p.normalize(p.join(base, rel.isEmpty ? 'index.html' : rel)));
     if (!p.isWithin(base, file.path) && file.path != base) {

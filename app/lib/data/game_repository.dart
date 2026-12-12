@@ -15,6 +15,7 @@ class GameRepository {
   GameRepository(this._db);
   final AppDatabase _db;
   final _uuid = const Uuid();
+  AppDatabase get appDb => _db;
   Database get db => _db.db;
 
   String newId() => _uuid.v4();

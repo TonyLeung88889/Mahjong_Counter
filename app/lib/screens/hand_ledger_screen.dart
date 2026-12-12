@@ -198,8 +198,8 @@ class HandLedgerScreen extends StatelessWidget {
                           : '出銃 \$${rules.paoma.discardPayout(hand.horses)}',
                   ].join(' · '),
                 ),
-              if (hand.note != null && hand.note!.isNotEmpty)
-                Text('備註：${hand.note}'),
+              if (formatPokerHandNoteForDisplay(hand.note) case final note?)
+                Text('備註：$note'),
               const Divider(height: 24),
               Row(
                 children: const [

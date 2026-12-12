@@ -97,11 +97,10 @@ extension GroupRoutes on Api {
     if (!Api._idPattern.hasMatch(groupId)) {
       return _json({'error': '分類 id 無效'}, status: 400);
     }
-    final raw = await request.readAsString();
-    final body = _body(request, raw);
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
-    final name = (body['name'] as String?)?.trim() ?? '';
-    if (name.isEmpty || name.length > 40) {
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
+    final name = sanitizeSingleLine(body!['name'] as String? ?? '', maxLength: 40);
+    if (name.isEmpty) {
       return _json({'error': '名稱要 1–40 字'}, status: 400);
     }
     final updatedAt = (body['updatedAt'] as num?)?.toInt() ??
@@ -337,6 +336,7 @@ extension GroupRoutes on Api {
     final after = int.tryParse(request.url.queryParameters['after'] ?? '') ?? 0;
     final limitRaw = int.tryParse(request.url.queryParameters['limit'] ?? '50') ?? 50;
     final limit = limitRaw.clamp(1, 100);
+    final blocked = _blockedEither(uid);
     final rows = db.select(
       'SELECT m.id, m.author_id, m.body, m.created_at, '
       'u.username, u.display_name '
@@ -349,14 +349,15 @@ extension GroupRoutes on Api {
     return _json({
       'messages': [
         for (final r in rows)
-          {
-            'id': r['id'],
-            'authorId': r['author_id'],
-            'username': r['username'],
-            'displayName': r['display_name'],
-            'body': r['body'],
-            'createdAt': r['created_at'],
-          },
+          if (!blocked.contains(r['author_id'] as String?))
+            {
+              'id': r['id'],
+              'authorId': r['author_id'],
+              'username': r['username'],
+              'displayName': r['display_name'],
+              'body': r['body'],
+              'createdAt': r['created_at'],
+            },
       ],
     });
   }
@@ -377,10 +378,10 @@ extension GroupRoutes on Api {
     if (!_isGroupMember(groupId, uid, ownerId: g.first['owner_id'] as String)) {
       return _json({'error': '唔係成員', 'code': 'NOT_MEMBER'}, status: 403);
     }
-    final body = _body(request, await request.readAsString());
-    if (body == null) return _json({'error': 'JSON 無效'}, status: 400);
-    final text = (body['body'] as String?)?.trim() ?? '';
-    if (text.isEmpty || text.length > 500) {
+    final (body, bodyErr) = await _readJsonBody(request);
+    if (bodyErr != null) return bodyErr;
+    final text = sanitizeMultiline(body!['body'] as String? ?? '', maxLength: 500);
+    if (text.isEmpty) {
       return _json({'error': '訊息要 1–500 字'}, status: 400);
     }
     final id = (body['id'] as String?)?.trim();

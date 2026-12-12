@@ -73,11 +73,10 @@ class PlayStyleStats {
   /// 平均輸錢（只計輸場，負數）；冇輸過 = null。
   double? get avgLoss => losses == 0 ? null : lossSum / losses;
 
-  /// 自摸率 = 自摸／（食糊+自摸）；冇糊 = null。
+  /// 自摸率 = 自摸／食糊總數（ScoreEngine 記自摸時 hu 與 zimo 同時 +1）；冇糊 = null。
   double? get zimoRate {
-    final wins = hu + zimo;
-    if (wins == 0) return null;
-    return zimo / wins;
+    if (hu == 0) return null;
+    return zimo / hu;
   }
 
   /// 出銃率 = 出銃／鋪數；鋪數未知 = null。

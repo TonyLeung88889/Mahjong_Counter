@@ -77,6 +77,9 @@ class ScoreEngine {
     if (draft.winnerIds.isEmpty) {
       throw ScoreException('未選擇食糊者');
     }
+    if (draft.winnerIds.toSet().length != draft.winnerIds.length) {
+      throw ScoreException('食糊者唔可以重複');
+    }
     for (final id in draft.winnerIds) {
       if (!ids.contains(id)) throw ScoreException('食糊者不在本局');
     }
@@ -84,8 +87,13 @@ class ScoreEngine {
       if (draft.horses < 0 || draft.horses > rules.paoma.horses) {
         throw ScoreException('中馬數要 0–${rules.paoma.horses}');
       }
-    } else if (draft.faan < rules.minFaan) {
-      throw ScoreException('未達最低番數（${rules.minFaan} 番起糊）');
+    } else {
+      if (draft.faan < 0) {
+        throw ScoreException('番數唔可以係負數');
+      }
+      if (draft.faan < rules.minFaan) {
+        throw ScoreException('未達最低番數（${rules.minFaan} 番起糊）');
+      }
     }
     if (draft.type == HandType.discard) {
       final d = draft.discarderId;
@@ -99,8 +107,16 @@ class ScoreEngine {
     if (draft.type == HandType.selfDraw && draft.winnerIds.length != 1) {
       throw ScoreException('自摸只能有一名食糊者');
     }
-    if (draft.baoPlayerId != null && !ids.contains(draft.baoPlayerId)) {
-      throw ScoreException('包自摸者不在本局');
+    if (draft.baoPlayerId != null) {
+      if (draft.type != HandType.selfDraw) {
+        throw ScoreException('包自摸只適用於自摸');
+      }
+      if (!ids.contains(draft.baoPlayerId)) {
+        throw ScoreException('包自摸者不在本局');
+      }
+      if (draft.winnerIds.contains(draft.baoPlayerId)) {
+        throw ScoreException('食糊者唔可以包自己自摸');
+      }
     }
   }
 
@@ -183,7 +199,10 @@ class ScoreEngine {
     for (final winner in draft.winnerIds) {
       bags[winner]!.hu += 1;
       if (rules.isPaoma) {
-        final payout = rules.paoma.discardPayout(draft.horses);
+        final payout = rules.paoma.discardPayoutFor(
+          draft.horses,
+          opponents: players.length - 1,
+        );
         bags[discarder]!.amount -= payout;
         bags[winner]!.amount += payout;
         continue;

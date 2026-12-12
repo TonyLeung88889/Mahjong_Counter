@@ -194,10 +194,16 @@ class PaomaRules {
   /// 自摸：每家俾幾多。
   int selfDrawEach(int horsesHit) => _withHorses(selfDrawShare, horsesHit);
 
-  /// 出銃：出銃者俾幾多（單一食糊者）。
-  int discardPayout(int horsesHit) => discarderPaysAll
-      ? selfDrawEach(horsesHit) * 3
-      : _withHorses(discardShare, horsesHit);
+  /// 出銃：出銃者俾幾多（單一食糊者，預設四人枱 3 位對手）。
+  int discardPayout(int horsesHit) => discardPayoutFor(horsesHit, opponents: 3);
+
+  /// 出銃：按實際對手人數 [opponents] 計算出銃者俾幾多（三人枱 = 2、四人枱 = 3）。
+  int discardPayoutFor(int horsesHit, {int opponents = 3}) {
+    final opp = opponents < 1 ? 1 : opponents;
+    return discarderPaysAll
+        ? selfDrawEach(horsesHit) * opp
+        : _withHorses(discardShare, horsesHit);
+  }
 
   PaomaRules copyWith({
     int? stake,

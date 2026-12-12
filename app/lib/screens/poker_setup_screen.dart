@@ -31,6 +31,7 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
   final _bb = TextEditingController(text: '2');
   final _ante = TextEditingController(text: '0');
   PokerMode _track = PokerMode.chips;
+  PokerAnteMode _anteMode = PokerAnteMode.none;
   bool _straddle = true;
   bool _allowRebuy = true;
   final _seats = <Candidate?>[null, null];
@@ -119,7 +120,11 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
       }
       final sb = int.tryParse(_sb.text.trim()) ?? 1;
       final bb = int.tryParse(_bb.text.trim()) ?? 2;
-      final ante = int.tryParse(_ante.text.trim()) ?? 0;
+      final safeBb = bb < 1 ? 1 : bb;
+      final rawAnte = int.tryParse(_ante.text.trim()) ?? 0;
+      final effectiveAnte = _anteMode == PokerAnteMode.bigBlind
+          ? safeBb
+          : (rawAnte < 0 ? 0 : rawAnte);
       final rules = RuleSet(
         name: '德州撲克',
         mode: GameMode.poker,
@@ -128,8 +133,11 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
           chipsPerBuyIn: chips <= 0 ? 1000 : chips,
           buyInMoney: money <= 0 ? 100 : money,
           smallBlind: sb < 0 ? 0 : sb,
-          bigBlind: bb < 1 ? 1 : bb,
-          ante: ante < 0 ? 0 : ante,
+          bigBlind: safeBb,
+          ante: effectiveAnte,
+          anteMode: _anteMode == PokerAnteMode.bigBlind
+              ? PokerAnteMode.bigBlind
+              : (effectiveAnte > 0 ? PokerAnteMode.perPlayer : PokerAnteMode.none),
           straddleEnabled: _straddle,
           allowRebuy: _allowRebuy,
         ),
@@ -233,12 +241,33 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
               Expanded(
                 child: TextField(
                   controller: _ante,
+                  enabled: _anteMode != PokerAnteMode.bigBlind,
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   decoration: const InputDecoration(labelText: 'Ante'),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          SegmentedButton<PokerAnteMode>(
+            key: const Key('poker-setup-ante-mode'),
+            segments: const [
+              ButtonSegment(value: PokerAnteMode.none, label: Text('無 Ante')),
+              ButtonSegment(
+                value: PokerAnteMode.bigBlind,
+                label: Text('大盲 Ante (= 大盲)'),
+              ),
+            ],
+            selected: {_anteMode},
+            onSelectionChanged: (s) => setState(() {
+              _anteMode = s.first;
+              if (_anteMode == PokerAnteMode.bigBlind) {
+                _ante.text = _bb.text.trim().isEmpty ? '2' : _bb.text.trim();
+              } else {
+                _ante.text = '0';
+              }
+            }),
           ),
           SwitchListTile(
             key: const Key('poker-setup-straddle'),

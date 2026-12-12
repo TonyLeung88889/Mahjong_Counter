@@ -627,6 +627,11 @@ class GameController extends ChangeNotifier {
     }
     _pushPokerUndo();
     final p = _poker!;
+    p.handActions.add(PokerTelemetryAction(
+      playerId: acting,
+      street: p.street,
+      type: 'fold',
+    ));
     p.toAct.remove(acting);
     flow.fold(acting);
     _syncFlow(flow);
@@ -664,6 +669,12 @@ class GameController extends ChangeNotifier {
       p.pot += pay;
       paid = pay;
     }
+    p.handActions.add(PokerTelemetryAction(
+      playerId: acting,
+      street: p.street,
+      type: paid > 0 ? 'call' : 'check',
+      amount: paid,
+    ));
     p.toAct.remove(acting);
     flow.next();
     _syncFlow(flow);
@@ -723,6 +734,14 @@ class GameController extends ChangeNotifier {
     if (newBet >= minTo) {
       p.lastRaiseSize = p.currentBet - prevBet;
     }
+    p.handActions.add(PokerTelemetryAction(
+      playerId: acting,
+      street: p.street,
+      type: (allIn || p.chips[acting] == 0)
+          ? 'allIn'
+          : (prevBet == 0 ? 'bet' : 'raise'),
+      amount: pay,
+    ));
     // Raise 重開：其他人要再行動
     p.toAct
       ..clear()
@@ -790,6 +809,21 @@ class GameController extends ChangeNotifier {
     }
     var recorded = false;
     if (rules.poker.track == PokerMode.noChips) {
+      final activeSeats = p.handActiveSeatIds.isNotEmpty
+          ? p.handActiveSeatIds
+          : seatIds;
+      final btnId = p.buttonIndex < seatIds.length ? seatIds[p.buttonIndex] : '';
+      final relBtn = activeSeats.indexOf(btnId);
+      final telemetryNote = encodePokerHandNote(
+        PokerHandTelemetry(
+          seatIds: activeSeats,
+          buttonIndex: relBtn >= 0 ? relBtn : 0,
+          bigBlind: rules.poker.bigBlind,
+          wentToShowdown: !autoFold && p.showdownReady,
+          reachedStreet: p.street,
+          actions: p.handActions,
+        ),
+      );
       final result = pokerHandResult(
         index: session.nextIndex,
         seatIds: seatIds,
@@ -798,6 +832,7 @@ class GameController extends ChangeNotifier {
         contribution: contrib,
         winnersPerPot: winnersPerPot,
         folded: foldSet,
+        note: telemetryNote.isEmpty ? null : telemetryNote,
         buttonIndex: p.buttonIndex,
       );
       session.hands.add(result);
@@ -819,6 +854,8 @@ class GameController extends ChangeNotifier {
     p.toAct.clear();
     p.folded.clear();
     p.straddleSeats = [];
+    p.handActions.clear();
+    p.handActiveSeatIds.clear();
     lastPotAward = PokerPotAward(
       winnerIds: winnerIds,
       winnerNames: [
@@ -908,8 +945,8 @@ class GameController extends ChangeNotifier {
       await _savePoker();
       return;
     }
-    // 所有人 all-in → 直接攤牌（唔使再街）
-    if (_pokerCanActIds().isEmpty) {
+    // 剩 0 或 1 人仍有籌碼（其餘已 all-in）→ 直接攤牌，唔容許孤單下注
+    if (_pokerCanActIds().length <= 1) {
       p.showdownReady = true;
       notifyListeners();
       await _savePoker();
@@ -1251,27 +1288,49 @@ class GameController extends ChangeNotifier {
       return from % n;
     }
 
+    final activeIdx = [
+      for (var i = 0; i < n; i++)
+        if (!p.stoodUp.contains(ids[i])) i,
+    ];
+    if (activeIdx.length < 2) return;
+    p.handActions.clear();
+    p.handActiveSeatIds = [for (final i in activeIdx) ids[i]];
+
     final btn = p.buttonIndex;
-    final sb = nextActive(btn + 1);
+    // WSOP / TDA 規則：2 人單挑（Heads-Up）由 Button 落小盲且翻牌前先行動
+    final isHeadsUp = activeIdx.length == 2;
+    final sb = isHeadsUp
+        ? (activeIdx.contains(btn) ? btn : nextActive(btn + 1))
+        : nextActive(btn + 1);
     final bb = nextActive(sb + 1);
-    void post(int idx, int amt) {
+    void post(int idx, int amt, {bool countsAsBet = true}) {
       final id = ids[idx];
       final have = p.chips[id] ?? 0;
       final pay = amt > have ? have : amt;
       p.chips[id] = have - pay;
-      p.betThisStreet[id] = (p.betThisStreet[id] ?? 0) + pay;
+      if (countsAsBet) {
+        p.betThisStreet[id] = (p.betThisStreet[id] ?? 0) + pay;
+      }
       p.contributions[id] = (p.contributions[id] ?? 0) + pay;
       p.pot += pay;
     }
 
     final cfg = rules.poker;
-    if (cfg.ante > 0) {
-      for (var i = 0; i < n; i++) {
-        if (!p.stoodUp.contains(ids[i])) post(i, cfg.ante);
+    // 傳統全枱 Ante（死錢：唔計入 betThisStreet / currentBet）
+    if (cfg.anteMode == PokerAnteMode.everyone && cfg.ante > 0) {
+      for (final i in activeIdx) {
+        post(i, cfg.ante, countsAsBet: false);
       }
     }
     post(sb, cfg.smallBlind);
     post(bb, cfg.bigBlind);
+    // TDA RP-11 Big-Blind-First：大盲先落大盲，再以剩餘籌碼落死錢 Ante
+    if (cfg.anteMode == PokerAnteMode.bigBlindAnte) {
+      final bba = cfg.effectiveAnteAmount;
+      if (bba > 0) {
+        post(bb, bba, countsAsBet: false);
+      }
+    }
     p.currentBet = cfg.bigBlind;
     p.lastRaiseSize = cfg.bigBlind;
     p.straddleSeats = [];

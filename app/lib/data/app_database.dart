@@ -45,7 +45,7 @@ class AppDatabase {
   static Future<AppDatabase> openAt(String path) async {
     final database = await openDatabase(
       path,
-      version: 12,
+      version: 13,
       onCreate: (db, version) async {
         await db.execute('''
 CREATE TABLE players (
@@ -145,6 +145,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo10(db);
         await _upgradeTo11(db);
         await _upgradeTo12(db);
+        await _upgradeTo13(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAuthTables(db);
@@ -158,6 +159,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo10(db);
         await _upgradeTo11(db);
         await _upgradeTo12(db);
+        await _upgradeTo13(db);
       },
     );
     return AppDatabase._(database);
@@ -336,6 +338,37 @@ CREATE TABLE IF NOT EXISTS group_tombstones (
         'ALTER TABLE hands ADD COLUMN jackpot_pool_after INTEGER NOT NULL DEFAULT 0',
       );
     }
+  }
+
+  /// v13：全日局（Day Session）及全日局子場關聯表。
+  static Future<void> _upgradeTo13(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS day_sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  status TEXT NOT NULL,
+  players_json TEXT NOT NULL,
+  hk_rules_json TEXT NOT NULL,
+  paoma_rules_json TEXT NOT NULL,
+  poker_rules_json TEXT NOT NULL,
+  enabled_modes_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER
+);
+''');
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS day_session_games (
+  day_session_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (day_session_id, session_id)
+);
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS day_session_games_day ON day_session_games(day_session_id, seq)',
+    );
   }
 
   /// v11：§33 audit + poker action outbox（client_id 去重）。

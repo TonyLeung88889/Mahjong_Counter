@@ -7,7 +7,9 @@ import '../main.dart';
 import '../widgets/avatar.dart';
 import '../widgets/busy_button.dart';
 import '../widgets/confirm_settle.dart';
+import '../widgets/legal_notice.dart';
 import 'correction_sheet.dart';
+import 'technical_analysis_screen.dart';
 import '../widgets/format.dart';
 
 class SettlementScreen extends StatefulWidget {
@@ -86,7 +88,24 @@ class _SettlementScreenState extends State<SettlementScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('找數')),
+      appBar: AppBar(
+        title: const Text('找數'),
+        actions: [
+          TextButton.icon(
+            key: const Key('settlement-tech-analysis'),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TechnicalAnalysisScreen(
+                  sessions: [game.session],
+                  title: '${game.session.title} · 技術分析',
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.analytics_outlined, size: 18),
+            label: const Text('本局技術分析'),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
@@ -173,7 +192,8 @@ class _SettlementScreenState extends State<SettlementScreen> {
               title: Text(s.player.name),
               subtitle: Text(
                 [
-                  '糊 ${s.hu}  ·  銃 ${s.chong}  ·  摸 ${s.zimo}',
+                  if (!game.rules.isPoker)
+                    '糊 ${s.hu}  ·  銃 ${s.chong}  ·  摸 ${s.zimo}',
                   if (role(s.player.id) != null) role(s.player.id)!,
                   if (adjusted &&
                       (rawNets[s.player.id] ?? 0) != (nets[s.player.id] ?? 0))
@@ -287,6 +307,8 @@ class _SettlementScreenState extends State<SettlementScreen> {
           ),
           const SizedBox(height: 16),
           SelectableText(text),
+          const SizedBox(height: 16),
+          const LegalNoticeBanner(compact: true),
         ],
       ),
     );

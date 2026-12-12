@@ -1,12 +1,7 @@
+import 'package:scoring/scoring.dart';
 import 'session_stats.dart';
 
-String _csvEscape(Object? v) {
-  final s = '${v ?? ''}';
-  if (s.contains(',') || s.contains('"') || s.contains('\n')) {
-    return '"${s.replaceAll('"', '""')}"';
-  }
-  return s;
-}
+String _csvEscape(Object? v) => sanitizeCsvCell(v);
 
 String _row(List<Object?> cells) => cells.map(_csvEscape).join(',');
 
