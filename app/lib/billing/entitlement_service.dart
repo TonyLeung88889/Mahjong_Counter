@@ -148,6 +148,18 @@ class EntitlementService extends ChangeNotifier {
     ));
   }
 
+  /// 登出／切換帳號時清走本機快取，避免殘留舊帳號嘅訂閱狀態。
+  Future<void> clear() async {
+    _status = null;
+    _statusUser = null;
+    _checkedAt = null;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove(cacheKey);
+    } catch (_) {}
+    notifyListeners();
+  }
+
   Future<void> _save() async {
     try {
       final p = await SharedPreferences.getInstance();

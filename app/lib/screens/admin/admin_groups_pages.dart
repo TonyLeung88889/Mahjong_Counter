@@ -225,6 +225,7 @@ class _AdminGroupPageState extends State<AdminGroupPage> {
 
   Future<void> _clearRules() async {
     if (!await confirmDanger(context, '清走圈子預設玩法？', action: '清除')) return;
+    if (!mounted) return;
     if (await runAdmin(context, () => s.updateGroup(id, clearRules: true),
         done: '已清除')) {
       _loader.currentState?.reload();

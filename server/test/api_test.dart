@@ -491,7 +491,9 @@ void main() {
     });
 
     test('搜尋私隱：部分名只搵到有關係嘅人；完整用戶名先搵到陌生人', () async {
-      var found = await search('meg', 'ca');
+      // 少過 3 個字唔回任何用戶（防單字枚舉）
+      expect(await search('meg', 'ca'), isEmpty);
+      var found = await search('meg', 'cat');
       expect([for (final f in found) f['username']], ['cat']);
       expect(found.single['relation'], 'none');
       expect(await search('meg', 'strang'), isEmpty);

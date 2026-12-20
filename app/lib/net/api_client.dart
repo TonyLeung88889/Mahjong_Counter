@@ -238,8 +238,8 @@ class ApiClient {
     if (!hasServer) throw ApiException(localModeMessage);
   }
 
-  /// Mini 熄咗或者無網時唔好令 App 卡住。
-  static const timeout = Duration(seconds: 5);
+  /// Mini 熄咗或者無網時唔好令 App 卡住；放寬至 12 秒以兼顧遠端／雲端瀏覽器延遲。
+  static const timeout = Duration(seconds: 12);
 
   /// 註冊／登入／寄驗證碼（涉及 Argon2id 同 Resend／SMTP 寄信，伺服器上限 10–15 秒）。
   static const authTimeout = Duration(seconds: 20);
@@ -474,25 +474,27 @@ class ApiClient {
     _requireServer();
     final uri = _u(path, query);
     final limit = requestTimeout ?? timeout;
+    final sentToken = token;
+    final headers = _headers;
     late http.Response res;
     try {
       switch (method) {
         case 'GET':
-          res = await http.get(uri, headers: _headers).timeout(limit);
+          res = await http.get(uri, headers: headers).timeout(limit);
         case 'POST':
           res = await http
-              .post(uri, headers: _headers, body: jsonEncode(body ?? {}))
+              .post(uri, headers: headers, body: jsonEncode(body ?? {}))
               .timeout(limit);
         case 'PATCH':
           res = await http
-              .patch(uri, headers: _headers, body: jsonEncode(body ?? {}))
+              .patch(uri, headers: headers, body: jsonEncode(body ?? {}))
               .timeout(limit);
         case 'PUT':
           res = await http
-              .put(uri, headers: _headers, body: jsonEncode(body ?? {}))
+              .put(uri, headers: headers, body: jsonEncode(body ?? {}))
               .timeout(limit);
         case 'DELETE':
-          res = await http.delete(uri, headers: _headers).timeout(limit);
+          res = await http.delete(uri, headers: headers).timeout(limit);
         default:
           throw ApiException('不支援 $method');
       }
@@ -509,9 +511,11 @@ class ApiClient {
       } catch (_) {}
     }
     if (res.statusCode >= 400) {
-      // 用緊嘅 token 被拒 = 真係過期：清走登入，等用戶重新登入
+      // 只有「發出時用嘅 token 仍然係目前 token」先清空登入，
+      // 避免背景 refreshToken() 換新 token 期間，舊請求 401 誤踢剛更新嘅 session。
       if (res.statusCode == 401 &&
-          token != null &&
+          sentToken != null &&
+          token == sentToken &&
           path != '/login' &&
           path != '/register' &&
           !path.startsWith('/auth/') &&
@@ -865,6 +869,10 @@ class ApiClient {
         if (id != null) 'id': id,
       });
 
+  Future<void> deleteGroupMessage(String groupId, String messageId) async {
+    await _send('DELETE', '/me/groups/$groupId/messages/$messageId');
+  }
+
   Future<List<Map<String, dynamic>>> listGroupPresets(String groupId) async {
     final json = await _send('GET', '/me/groups/$groupId/presets');
     return (json['presets'] as List? ?? const []).cast<Map<String, dynamic>>();
@@ -1088,6 +1096,17 @@ class ApiClient {
   Future<Map<String, dynamic>> joinByCode(String code) =>
       _send('POST', '/sessions/join',
           body: {'code': code.trim().toUpperCase()});
+
+  /// 枱主重設進行中牌局嘅房間碼（舊碼即時失效）。
+  Future<String?> regenerateJoinCode(String sessionId) async {
+    final j = await _send('POST', '/sessions/$sessionId/room-code/regenerate');
+    return j['joinCode'] as String?;
+  }
+
+  /// 枱主撤銷進行中牌局嘅房間碼（即時失效）。
+  Future<void> revokeJoinCode(String sessionId) async {
+    await _send('DELETE', '/sessions/$sessionId/room-code');
+  }
 
   /// 伺服器健康檢查時限（判斷要唔要轉本機）。
   static const healthTimeout = Duration(seconds: 3);

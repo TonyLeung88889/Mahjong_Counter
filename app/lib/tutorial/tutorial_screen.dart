@@ -177,6 +177,15 @@ class _TutorialScreenState extends State<TutorialScreen> {
                     onPressed: _finishing ? null : _next,
                     child: Text(_last ? '完成' : '下一步'),
                   ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    appVersionLabel,
+                    key: Key('tutorial-version'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Color(0x551C140E),
+                    ),
+                  ),
                 ],
               ),
             ),

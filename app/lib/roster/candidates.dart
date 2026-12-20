@@ -53,6 +53,7 @@ String? uniqueUnlinkedLocalId({
   required Map<String, String> accountLinks,
   Set<String> usedPlayers = const {},
 }) {
+  if (isAutoPlaceholderPlayerName(name)) return null;
   final matches = [
     for (final p in localPlayers)
       if (!usedPlayers.contains(p.id) &&
@@ -62,6 +63,13 @@ String? uniqueUnlinkedLocalId({
   ];
   return matches.length == 1 ? matches.first : null;
 }
+
+/// 自動產生嘅佔位玩家名（例如「玩家1」～「玩家99」）：留空開枱先自動補，
+/// 唔應該當成可選本機玩家出現在揀人／名單／連結下拉。
+final _autoPlaceholderNameRe = RegExp(r'^玩家\s*[1-9]\d?$');
+
+bool isAutoPlaceholderPlayerName(String name) =>
+    _autoPlaceholderNameRe.hasMatch(name.trim());
 
 /// 好友（帳號 id, 顯示名）+ 本機玩家 → 候選人清單。
 ///
@@ -106,14 +114,12 @@ List<Candidate> buildCandidates({
   for (final f in friends) {
     if (f.id == me?.id) continue;
     var pid = byAccount[f.id];
-    if (pid == null) {
-      pid = uniqueUnlinkedLocalId(
-        name: f.name,
-        localPlayers: localPlayers,
-        accountLinks: accountLinks,
-        usedPlayers: usedPlayers,
-      );
-    }
+    pid ??= uniqueUnlinkedLocalId(
+      name: f.name,
+      localPlayers: localPlayers,
+      accountLinks: accountLinks,
+      usedPlayers: usedPlayers,
+    );
     if (pid != null) usedPlayers.add(pid);
     out.add(
       Candidate(
@@ -127,12 +133,14 @@ List<Candidate> buildCandidates({
   }
   for (final p in localPlayers) {
     if (usedPlayers.contains(p.id)) continue;
+    final linked = accountLinks[p.id];
+    if (linked == null && isAutoPlaceholderPlayerName(p.name)) continue;
     out.add(
       Candidate(
         playerId: p.id,
         name: p.name,
-        accountId: accountLinks[p.id],
-        busy: busyAccounts.contains(accountLinks[p.id]),
+        accountId: linked,
+        busy: busyAccounts.contains(linked),
       ),
     );
   }

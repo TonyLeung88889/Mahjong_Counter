@@ -93,6 +93,43 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
     }
   }
 
+  Future<void> _deleteMessage(Map<String, dynamic> m) async {
+    final msgId = m['id'] as String?;
+    if (msgId == null || msgId.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('刪除訊息？'),
+        content: const Text('刪除後全圈子成員都唔會再見到呢條訊息。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('刪除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.api.deleteGroupMessage(widget.group.id, msgId);
+      if (!mounted) return;
+      setState(() {
+        _msgs = [
+          for (final x in _msgs)
+            if (x['id'] != msgId) x,
+        ];
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = widget.api.me?.id;
@@ -114,6 +151,7 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
                             itemBuilder: (ctx, i) {
                               final m = _msgs[i];
                               final mine = m['authorId'] == me;
+                              final canDelete = mine || widget.group.iAmOwner;
                               final name = (m['displayName'] as String?) ??
                                   (m['username'] as String?) ??
                                   '';
@@ -121,43 +159,80 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
                                 alignment: mine
                                     ? Alignment.centerRight
                                     : Alignment.centerLeft,
-                                child: Container(
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
-                                  constraints: BoxConstraints(
-                                    maxWidth:
-                                        MediaQuery.of(context).size.width *
-                                            0.75,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: mine
-                                        ? const Color(0xFF2E7D4F)
-                                        : const Color(0xFFE8E0D5),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: mine
-                                        ? CrossAxisAlignment.end
-                                        : CrossAxisAlignment.start,
+                                child: GestureDetector(
+                                  onLongPress: canDelete
+                                      ? () => _deleteMessage(m)
+                                      : null,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
                                     children: [
-                                      if (!mine)
-                                        Text(
-                                          name,
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: Color(0x991C140E),
-                                          ),
+                                      if (mine && canDelete)
+                                        IconButton(
+                                          key: Key('delete-msg-${m['id']}'),
+                                          tooltip: '刪除訊息',
+                                          visualDensity: VisualDensity.compact,
+                                          iconSize: 16,
+                                          color: const Color(0x881C140E),
+                                          onPressed: () => _deleteMessage(m),
+                                          icon:
+                                              const Icon(Icons.delete_outline),
                                         ),
-                                      Text(
-                                        m['body'] as String? ?? '',
-                                        style: TextStyle(
+                                      Container(
+                                        margin:
+                                            const EdgeInsets.only(bottom: 8),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 8),
+                                        constraints: BoxConstraints(
+                                          maxWidth: MediaQuery.of(context)
+                                                  .size
+                                                  .width *
+                                              0.72,
+                                        ),
+                                        decoration: BoxDecoration(
                                           color: mine
-                                              ? Colors.white
-                                              : const Color(0xFF1C140E),
+                                              ? const Color(0xFF2E7D4F)
+                                              : const Color(0xFFE8E0D5),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment: mine
+                                              ? CrossAxisAlignment.end
+                                              : CrossAxisAlignment.start,
+                                          children: [
+                                            if (!mine)
+                                              Text(
+                                                name,
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Color(0x991C140E),
+                                                ),
+                                              ),
+                                            Text(
+                                              m['body'] as String? ?? '',
+                                              style: TextStyle(
+                                                color: mine
+                                                    ? Colors.white
+                                                    : const Color(0xFF1C140E),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
+                                      if (!mine && canDelete)
+                                        IconButton(
+                                          key: Key('delete-msg-${m['id']}'),
+                                          tooltip: '刪除訊息',
+                                          visualDensity: VisualDensity.compact,
+                                          iconSize: 16,
+                                          color: const Color(0x881C140E),
+                                          onPressed: () => _deleteMessage(m),
+                                          icon:
+                                              const Icon(Icons.delete_outline),
+                                        ),
                                     ],
                                   ),
                                 ),

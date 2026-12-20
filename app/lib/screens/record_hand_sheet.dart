@@ -27,7 +27,7 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
   bool _bao = false;
   bool _falseHu = false;
   String? _baoPlayer;
-  late int _faan = 3.clamp(
+  late int _faan = widget.game.rules.minFaan.clamp(
     widget.game.rules.faanOptions().first,
     widget.game.rules.capFaan,
   );

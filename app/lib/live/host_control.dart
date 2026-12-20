@@ -69,7 +69,11 @@ Future<String> importHostedGame(
   }
   await repo.importSession(game, markSynced: markSynced);
   for (final e in links.entries) {
-    await repo.linkAccount(e.key, e.value);
+    await repo.linkAccount(
+      e.key,
+      e.value,
+      markSessionsPending: !markSynced,
+    );
   }
   return id;
 }

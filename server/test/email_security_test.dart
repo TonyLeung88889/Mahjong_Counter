@@ -345,10 +345,10 @@ void main() {
       expect(await wrongPw.readAsString(), await noUser.readAsString());
     });
 
-    test('連續錯：5 次之後逐步加長等候；冇呢個帳號都一樣', () async {
+    test('連續錯：3 次之後逐步加長等候；冇呢個帳號都一樣', () async {
       await verified('amy');
       for (final user in ['amy', 'ghost']) {
-        for (var i = 0; i < 5; i++) {
+        for (var i = 0; i < 3; i++) {
           final r = await call('POST', '/login',
               body: {'username': user, 'password': 'bad'});
           expect(r.statusCode, 401);
@@ -370,7 +370,7 @@ void main() {
                   body: {'username': 'amy', 'password': 'bad'}))
               .statusCode,
           401);
-      // 第 6 次錯之後要等 60 秒
+      // 第 4 次錯之後要等 60 秒
       final r = await call('POST', '/login',
           body: {'username': 'amy', 'password': 'pass1234'});
       expect(r.statusCode, 429);
@@ -558,7 +558,7 @@ void main() {
       await friends(a, 'cat', c);
     });
 
-    test('喺另一場進行中就 409 IN_LIVE_GAME；完場／刪除就放返', () async {
+    test('容許同一玩家同時參與多場進行中牌局（唔再回 409 IN_LIVE_GAME）', () async {
       expect(
           (await call('PUT', '/sessions/G1',
                   body: game([a.$2, b.$2]), token: a.$1))
@@ -566,70 +566,24 @@ void main() {
           200);
       final r = await call('PUT', '/sessions/G2',
           body: game([c.$2, b.$2]), token: c.$1);
-      expect(r.statusCode, 409);
-      final j = await json(r);
-      expect(j['code'], 'IN_LIVE_GAME');
-      expect(j['userIds'], [b.$2]);
+      expect(r.statusCode, 200);
       // 同一場繼續更新冇問題
       expect(
           (await call('PUT', '/sessions/G1',
                   body: game([a.$2, b.$2]), token: a.$1))
               .statusCode,
           200);
-      // 冇帳號嘅客人唔受影響
-      expect(
-          (await call('PUT', '/sessions/G3', body: game([c.$2]), token: c.$1))
-              .statusCode,
-          200);
-      // 枱主唔可以同時主持第二場
+      // 枱主亦可以同時主持多場進行中牌局
       final second =
           await call('PUT', '/sessions/G4', body: game([a.$2]), token: a.$1);
-      expect(second.statusCode, 409);
-      expect((await json(second))['userIds'], [a.$2]);
-      // 狀態：只睇到自己同好友
+      expect(second.statusCode, 200);
+      // live-status 唔再灰掉牌友
       final st = await json(await call('POST', '/users/live-status',
           body: {
             'ids': [a.$2, b.$2, c.$2]
           },
           token: b.$1));
-      expect(st['busy'], unorderedEquals([a.$2, b.$2, c.$2]));
-      // 完場
-      await call('PUT', '/sessions/G1',
-          body: game([a.$2, b.$2], live: false), token: a.$1);
-      await call('DELETE', '/sessions/G3', token: c.$1);
-      expect(
-          (await call('PUT', '/sessions/G2',
-                  body: game([c.$2, b.$2]), token: c.$1))
-              .statusCode,
-          200);
-    });
-
-    test('換咗出去就放返；24 小時冇更新自動放返', () async {
-      await call('PUT', '/sessions/G1',
-          body: game([a.$2, b.$2, null, null, null],
-              players: 5,
-              swaps: [
-                {'afterHand': 3, 'seat': 1, 'out': 'p1', 'in': 'p4'},
-              ]),
-          token: a.$1);
-      expect(
-          (await call('PUT', '/sessions/G2',
-                  body: game([c.$2, b.$2]), token: c.$1))
-              .statusCode,
-          200,
-          reason: 'bob 換咗出去');
-      // c 而家喺 G2；a 嘅 G1 想加 c → 409
-      expect(
-          (await call('PUT', '/sessions/G1',
-                  body: game([a.$2, c.$2]), token: a.$1))
-              .statusCode,
-          409);
-      now = now.add(const Duration(hours: 25));
-      expect(
-          (await call('PUT', '/sessions/G1',
-                  body: game([a.$2, c.$2]), token: a.$1))
-              .statusCode,
-          200);
+      expect(st['busy'], isEmpty);
     });
 
     test('IDOR：唔係枱主刪唔到、改唔到；陌生人睇唔到', () async {

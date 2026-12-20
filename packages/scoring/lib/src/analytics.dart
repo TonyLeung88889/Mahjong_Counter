@@ -209,7 +209,8 @@ SeatPositionAnalysis analyzeSeatPositionsFor({
       final iWon = hand.winnerIds.contains(playerId);
       final iZimo = iWon && hand.type == HandType.selfDraw;
       final iChong =
-          hand.type == HandType.discard && hand.discarderId == playerId;
+          (hand.type == HandType.discard && hand.discarderId == playerId) ||
+              (hand.type == HandType.selfDraw && hand.baoPlayerId == playerId);
 
       final wAcc = winds.putIfAbsent(mySeat, () => _WindAcc(mySeat));
       wAcc.hands += 1;

@@ -57,28 +57,32 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Future<void> _reload() async {
-    try {
-      final lists = await widget.api.friends();
-      var suggestions = const <FriendSuggestion>[];
-      try {
-        suggestions = await widget.api.suggestions(limit: 8);
-      } on ApiException {
-        // Premium／離線：唔顯示推介
-      }
-      if (!mounted) return;
-      setState(() {
-        _lists = lists;
-        _suggestions = suggestions;
-        _loading = false;
-        _error = null;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.message;
-        _loading = false;
-      });
-    }
+    FriendLists? lists;
+    var suggestions = const <FriendSuggestion>[];
+    String? err;
+    await Future.wait([
+      () async {
+        try {
+          lists = await widget.api.friends();
+        } on ApiException catch (e) {
+          err = e.message;
+        }
+      }(),
+      () async {
+        try {
+          suggestions = await widget.api.suggestions(limit: 8);
+        } on ApiException {
+          // Premium／離線：唔顯示推介
+        }
+      }(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _lists = lists ?? _lists;
+      _suggestions = suggestions;
+      _loading = false;
+      _error = lists == null ? err : null;
+    });
   }
 
   bool _friendMatches(RemoteUser u, String query) {
@@ -241,10 +245,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _friendQuery,
-                  decoration: const InputDecoration(
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
                     hintText: '搜尋好友名、@帳號或分類',
-                    prefixIcon: Icon(Icons.search),
+                    prefixIcon: const Icon(Icons.search),
                     isDense: true,
+                    suffixIcon: _friendQuery.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清除搜尋',
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () {
+                              _friendQuery.clear();
+                              setState(() {});
+                            },
+                          ),
                   ),
                 ),
                 if (_suggestions.isNotEmpty) ...[
@@ -264,7 +279,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     ],
                   ),
                   SizedBox(
-                    height: 108,
+                    height: 124,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: _suggestions.length,
@@ -272,7 +287,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                       itemBuilder: (ctx, i) {
                         final s = _suggestions[i];
                         return SizedBox(
-                          width: 96,
+                          width: 128,
                           child: InkWell(
                             onTap: _openAdd,
                             child: Column(
@@ -293,7 +308,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                 ),
                                 Text(
                                   s.reason,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(

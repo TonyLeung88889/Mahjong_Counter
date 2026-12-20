@@ -435,18 +435,21 @@ List<SessionRecord> mergeRecords(
   ];
 }
 
-/// 將金額四捨五入到 1 位小數（接受總和有極細誤差）。
-num round1(num v) {
-  final r = (v * 10).round() / 10;
+/// 將金額四捨五入到 2 位小數（接受總和有極細誤差）。
+num round2(num v) {
+  final r = (v * 100).round() / 100;
   // 整數用 int，避免 JSON 編出 60.0 被舊伺服器 `amount is! int` 拒收。
   return r == r.roundToDouble() ? r.round() : r;
 }
+
+/// 舊別名（保留相容）：四捨五入到 2 位小數。
+num round1(num v) => round2(v);
 
 /// 「總共輸給你／贏你」：用**一場淨額**比例分拆，唔係逐鋪流水。
 ///
 /// - 贏家之間唔互轉
 /// - 每個輸家將自己嘅輸額按各贏家佔總贏嘅比例分俾各贏家
-/// - 每筆 TransferRecord 四捨五入到 1 位小數
+/// - 每筆 TransferRecord 四捨五入到 2 位小數
 ///
 /// 例：A +100、B +50、C −90、D −60 → 總贏 150
 /// C→A 60、C→B 30、D→A 40、D→B 20。
@@ -465,7 +468,7 @@ List<TransferRecord> pairFlowsFromNets(Map<String, int> nets) {
   final net = <String, num>{}; // 'a|b'（a < b）：正數 = b 俾 a
   void add(String from, String to, num amount) {
     if (amount == 0 || from == to) return;
-    amount = round1(amount);
+    amount = round2(amount);
     if (amount == 0) return;
     if (to.compareTo(from) < 0) {
       net.update('$to|$from', (v) => v + amount, ifAbsent: () => amount);
@@ -485,7 +488,7 @@ List<TransferRecord> pairFlowsFromNets(Map<String, int> nets) {
       if (e.value != 0)
         () {
           final parts = e.key.split('|');
-          final v = round1(e.value);
+          final v = round2(e.value);
           return v > 0
               ? TransferRecord(fromId: parts[1], toId: parts[0], amount: v)
               : TransferRecord(fromId: parts[0], toId: parts[1], amount: -v);

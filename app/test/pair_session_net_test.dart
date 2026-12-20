@@ -21,7 +21,7 @@ void main() {
       expect(between('A', 'B'), 0);
     });
 
-    test('除唔盡 → 1 位小數', () {
+    test('除唔盡 → 2 位小數', () {
       final t = pairFlowsFromNets({'A': 100, 'B': 50, 'C': -100, 'D': -50});
       num paid(String from, String to) {
         for (final x in t) {
@@ -30,10 +30,10 @@ void main() {
         return 0;
       }
 
-      expect(paid('C', 'A'), 66.7);
-      expect(paid('C', 'B'), 33.3);
-      expect(paid('D', 'A'), 33.3);
-      expect(paid('D', 'B'), 16.7);
+      expect(paid('C', 'A'), 66.67);
+      expect(paid('C', 'B'), 33.33);
+      expect(paid('D', 'A'), 33.33);
+      expect(paid('D', 'B'), 16.67);
     });
 
     test('單一贏家全收', () {

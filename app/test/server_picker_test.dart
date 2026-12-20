@@ -148,7 +148,7 @@ void main() {
           tester, LoginScreen(api: api, onDone: () {}, social: NoSocial()));
       expect(find.byType(ServerPicker), findsNothing);
       expect(find.text('伺服器地址'), findsNothing);
-      expect(find.text('Email'), findsOneWidget);
+      expect(find.text('Email 或用戶名'), findsOneWidget);
     });
 
     testWidgets('debug 登入頁：有揀伺服器（開發用）', (tester) async {

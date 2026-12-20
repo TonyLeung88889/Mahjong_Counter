@@ -251,7 +251,7 @@ void main() {
       expect(find.byKey(const ValueKey('pick-self')), findsNothing);
     });
 
-    testWidgets('自己做緊另一場枱主：「自己」顯示牌局中，唔會預設坐東', (tester) async {
+    testWidgets('自己做緊另一場枱主：容許同時多場進行中牌局，東位照常預設係「自己」', (tester) async {
       final api = await signedIn();
       await tester.runAsync(() => repo.createSession(
           title: '第一場',
@@ -265,8 +265,8 @@ void main() {
       await http.runWithClient(() async {
         await pumpAt(
             tester, SetupScreen(repo: repo, api: api, onStarted: () {}));
-        expect(seatText(tester, 0), isNot('大文'));
-        expect(find.byKey(const ValueKey('busy-a:u1')), findsWidgets);
+        expect(seatText(tester, 0), '大文');
+        expect(find.byKey(const ValueKey('busy-a:u1')), findsNothing);
       }, () => server.client);
       await tester.pumpWidget(const SizedBox());
     });
@@ -342,10 +342,10 @@ void main() {
         }
         expect(find.byTooltip('刪除牌局'), findsNothing);
         expect(find.byKey(const Key('transfer-host')), findsNothing);
-        // 記分掣收埋，淨係「找數」（睇）
+        // 記分掣收埋，淨係「預覽找數」（睇）
         expect(find.text('食糊'), findsNothing);
         expect(find.text('流局'), findsNothing);
-        expect(find.text('找數'), findsOneWidget);
+        expect(find.text('預覽找數'), findsOneWidget);
         expect(await tester.runAsync(() => repo.loadSession('live9')), isNull,
             reason: '唔係枱主唔會寫入本機');
       }, () => server.client);

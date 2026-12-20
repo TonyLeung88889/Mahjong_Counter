@@ -18,6 +18,8 @@ class AbuseLimits {
     this.signupsPerIp = const Limit(10, Duration(days: 1)),
     this.resetsPerIp = const Limit(10, Duration(hours: 1)),
     this.adminRequests = const Limit(120, Duration(minutes: 1)),
+    this.joinCodesPerIp = const Limit(10, Duration(minutes: 10)),
+    this.userSearchesPerUser = const Limit(30, Duration(minutes: 1)),
   });
 
   /// 每個管理員每分鐘最多幾多個管理後台請求。
@@ -35,6 +37,12 @@ class AbuseLimits {
   /// 每個 IP 每個鐘最多試幾多次「忘記密碼」。
   final Limit resetsPerIp;
 
+  /// 每個 IP 每 10 分鐘最多試幾多次輸入房間碼。
+  final Limit joinCodesPerIp;
+
+  /// 每個用戶每分鐘最多搜尋幾多次用戶。
+  final Limit userSearchesPerUser;
+
   /// 測試用：差唔多冇限。
   static const relaxed = AbuseLimits(
     codesPerEmail: Limit(1000, Duration(hours: 1)),
@@ -42,6 +50,8 @@ class AbuseLimits {
     signupsPerIp: Limit(1000, Duration(days: 1)),
     resetsPerIp: Limit(1000, Duration(hours: 1)),
     adminRequests: Limit(100000, Duration(minutes: 1)),
+    joinCodesPerIp: Limit(1000, Duration(minutes: 10)),
+    userSearchesPerUser: Limit(1000, Duration(minutes: 1)),
   );
 }
 
@@ -133,7 +143,7 @@ class LoginThrottle {
 
 class LoginPolicy {
   const LoginPolicy({
-    this.freeFailures = 5,
+    this.freeFailures = 3,
     this.baseDelay = const Duration(seconds: 30),
     this.maxDelay = const Duration(minutes: 15),
     this.window = const Duration(hours: 1),

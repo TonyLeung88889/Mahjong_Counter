@@ -97,10 +97,15 @@ class _LoginScreenState extends State<LoginScreen> {
     return null;
   }
 
+  void _clearError(String _) {
+    if (_error != null) setState(() => _error = null);
+  }
+
   void _toggleMode() {
     setState(() {
       _register = !_register;
       _error = null;
+      _pass.clear();
       // 由登入轉去註冊時，如果原本記住咗 Email 填喺第一格，自動搬去電郵格，
       // 避免誤將 Email 當用戶名提交（會觸發「用戶名只可以用英數同底線」）。
       if (_register && _user.text.contains('@')) {
@@ -234,7 +239,7 @@ class _LoginScreenState extends State<LoginScreen> {
             const Padding(
               padding: EdgeInsets.only(top: 12),
               child: Text(
-                '登入已過期（超過 90 日冇用），請重新登入。',
+                '登入已過期或已在其他裝置登出，請重新登入。',
                 style: TextStyle(color: AppColors.lacquer),
               ),
             ),
@@ -246,6 +251,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   TextField(
                     key: const Key('login-identifier'),
                     controller: _user,
+                    onChanged: _clearError,
                     keyboardType: _register
                         ? TextInputType.text
                         : TextInputType.emailAddress,
@@ -253,8 +259,8 @@ class _LoginScreenState extends State<LoginScreen> {
                         ? const [AutofillHints.newUsername]
                         : const [AutofillHints.email, AutofillHints.username],
                     decoration: InputDecoration(
-                      labelText: _register ? '用戶名（顯示用 @）' : 'Email',
-                      hintText: _register ? null : 'Email 或用戶名',
+                      labelText: _register ? '用戶名（顯示用 @）' : 'Email 或用戶名',
+                      hintText: null,
                       helperText: _register ? '3 字以上，只限英文、數字同底線' : null,
                     ),
                     textInputAction: TextInputAction.next,
@@ -264,6 +270,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     TextField(
                       key: const Key('register-email'),
                       controller: _email,
+                      onChanged: _clearError,
                       keyboardType: TextInputType.emailAddress,
                       autofillHints: const [AutofillHints.email],
                       decoration: const InputDecoration(labelText: '電郵'),
@@ -273,6 +280,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     TextField(
                       key: const Key('register-display-name'),
                       controller: _name,
+                      onChanged: _clearError,
                       autofillHints: const [AutofillHints.name],
                       decoration: const InputDecoration(labelText: '顯示名稱'),
                       textInputAction: TextInputAction.next,
@@ -282,6 +290,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   TextField(
                     key: const Key('login-password'),
                     controller: _pass,
+                    onChanged: _clearError,
                     obscureText: true,
                     autofillHints: _register
                         ? const [AutofillHints.newPassword]

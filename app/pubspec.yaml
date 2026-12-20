@@ -1,7 +1,7 @@
 name: mahjong_counter
 description: 麻雀發燒友：麻雀計分 + 本機 SQLite 帳本
 publish_to: none
-version: 1.0.51+63
+version: 1.0.53+65
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

@@ -217,8 +217,9 @@ class GameController extends ChangeNotifier {
           if (serverSeq != null && serverSeq > _pokerActionAfter) {
             _pokerActionAfter = serverSeq;
             final pk = _poker;
-            if (pk != null && serverSeq > pk.actionSeq)
+            if (pk != null && serverSeq > pk.actionSeq) {
               pk.actionSeq = serverSeq;
+            }
           }
           if (repo != null) await repo.clearPokerAction(sid, clientId);
         } catch (e) {

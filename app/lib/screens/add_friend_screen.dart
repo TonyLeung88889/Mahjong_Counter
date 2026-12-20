@@ -93,27 +93,27 @@ class AddFriendScreenState extends State<AddFriendScreen> {
     });
     FriendLists? lists;
     var suggestions = const <FriendSuggestion>[];
-    var offline = false;
+    var friendsOffline = false;
     await Future.wait([
       () async {
         try {
           lists = await api.friends();
         } on ApiException catch (e) {
-          offline = offline || e.isOffline;
+          friendsOffline = e.isOffline;
         }
       }(),
       () async {
         try {
           suggestions = await api.suggestions();
-        } on ApiException catch (e) {
-          offline = offline || e.isOffline;
+        } on ApiException {
+          // 推薦清單載入失敗唔應阻礙加好友頁同搜尋功能
         }
       }(),
     ]);
     if (!mounted) return;
     setState(() {
       _loading = false;
-      _offline = offline && lists == null;
+      _offline = friendsOffline && lists == null;
       _lists = lists ?? _lists;
       _suggestions = suggestions;
       _relations.clear();
@@ -250,13 +250,7 @@ class AddFriendScreenState extends State<AddFriendScreen> {
             )
           : _loading
               ? const Center(child: CircularProgressIndicator())
-              : _offline
-                  ? _StateMessage(
-                      icon: Icons.cloud_off_outlined,
-                      text: '連唔到伺服器',
-                      onRetry: _load,
-                    )
-                  : RefreshIndicator(onRefresh: _load, child: _content()),
+              : RefreshIndicator(onRefresh: _load, child: _content()),
     );
   }
 
@@ -294,6 +288,39 @@ class AddFriendScreenState extends State<AddFriendScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        if (_offline) ...[
+          PaperCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(Icons.cloud_off_outlined,
+                    size: 18, color: AppColors.lacquer),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '連唔到伺服器',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '仍可直接搜尋用戶名',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(onPressed: _load, child: const Text('再試')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (query.isNotEmpty)
           ..._searchResults()
         else ...[
@@ -393,10 +420,9 @@ class AddFriendScreenState extends State<AddFriendScreen> {
 }
 
 class _StateMessage extends StatelessWidget {
-  const _StateMessage({required this.icon, required this.text, this.onRetry});
+  const _StateMessage({required this.icon, required this.text});
   final IconData icon;
   final String text;
-  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -408,10 +434,6 @@ class _StateMessage extends StatelessWidget {
               Icon(icon, size: 40, color: AppColors.felt),
               const SizedBox(height: 8),
               Text(text, textAlign: TextAlign.center),
-              if (onRetry != null) ...[
-                const SizedBox(height: 12),
-                FilledButton(onPressed: onRetry, child: const Text('再試')),
-              ],
             ],
           ),
         ),

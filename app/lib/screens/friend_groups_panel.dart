@@ -601,15 +601,16 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
     final matchedGroupIds = {for (final g in matchedGroups) g.id};
     final list = [
       for (final c in roster.candidates)
-        if (_filter != null
-            ? roster.groupsOf(c).contains(_filter) &&
-                (q.isEmpty ||
-                    matchesQuery(c, q) ||
-                    roster.groupsOf(c).any(matchedGroupIds.contains))
-            : q.isEmpty
-                ? true
-                : matchesQuery(c, q) ||
-                    roster.groupsOf(c).any(matchedGroupIds.contains))
+        if (!c.self &&
+            (_filter != null
+                ? roster.groupsOf(c).contains(_filter) &&
+                    (q.isEmpty ||
+                        matchesQuery(c, q) ||
+                        roster.groupsOf(c).any(matchedGroupIds.contains))
+                : q.isEmpty
+                    ? true
+                    : matchesQuery(c, q) ||
+                        roster.groupsOf(c).any(matchedGroupIds.contains)))
           c,
     ];
     final selected = roster.groups.where((g) => g.id == _filter).firstOrNull;
@@ -791,6 +792,23 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
                     const SizedBox(width: 4),
                     const Icon(Icons.person_outline,
                         size: 14, color: Color(0x991C140E)),
+                  ] else if (c.accountId == null) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0x141C140E),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        '本機玩家',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: Color(0xB31C140E),
+                        ),
+                      ),
+                    ),
                   ],
                 ],
               ),

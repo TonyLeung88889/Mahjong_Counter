@@ -1,13 +1,18 @@
-import '../widgets/format.dart';
 import 'package:flutter/material.dart';
 import 'package:scoring/scoring.dart';
 
 import '../data/game_repository.dart';
 import '../data/models.dart';
+import '../net/api_client.dart';
+import '../roster/candidates.dart';
+import '../stats/session_stats.dart';
+import '../sync/sync_service.dart';
+import '../widgets/format.dart';
 
 class LedgerScreen extends StatefulWidget {
-  const LedgerScreen({super.key, required this.repo});
+  const LedgerScreen({super.key, required this.repo, this.api});
   final GameRepository repo;
+  final ApiClient? api;
 
   @override
   State<LedgerScreen> createState() => _LedgerScreenState();
@@ -17,6 +22,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
   List<Player> _players = [];
   String? _me;
   List<LedgerRow> _rows = [];
+  bool _loading = true;
+
+  bool get _loggedIn => widget.api?.me != null;
 
   @override
   void initState() {
@@ -25,8 +33,16 @@ class _LedgerScreenState extends State<LedgerScreen> {
   }
 
   Future<void> _loadPlayers() async {
-    final list = await widget.repo.allPlayers();
+    if (_loggedIn) {
+      await _loadMergedLedger();
+      return;
+    }
+    final all = await widget.repo.allPlayers();
     final meId = await widget.repo.mePlayerId();
+    final list = [
+      for (final p in all)
+        if (p.id == meId || !isAutoPlaceholderPlayerName(p.name)) p,
+    ];
     if (!mounted) return;
     final defaultMe = (meId != null && list.any((p) => p.id == meId))
         ? meId
@@ -35,70 +51,223 @@ class _LedgerScreenState extends State<LedgerScreen> {
       _players = list;
       _me = defaultMe;
     });
-    if (_me != null) await _loadLedger();
+    if (_me != null) {
+      await _loadLocalLedger();
+    } else if (mounted) {
+      setState(() => _loading = false);
+    }
   }
 
-  Future<void> _loadLedger() async {
+  Future<void> _loadLocalLedger() async {
     if (_me == null) return;
     final rows = await widget.repo.ledgerFor(_me!);
     if (!mounted) return;
-    setState(() => _rows = rows);
+    setState(() {
+      _rows = rows;
+      _loading = false;
+    });
+  }
+
+  Future<void> _loadMergedLedger() async {
+    final api = widget.api!;
+    final my = await loadMyRecords(widget.repo, api);
+    final groups = {for (final g in await widget.repo.allGroups()) g.id: g.name};
+    final players = {
+      for (final p in await widget.repo.allPlayers()) p.id: p.name,
+    };
+    final rows = my.meId == null
+        ? const <LedgerRow>[]
+        : buildLedgerRowsFromRecords(
+            myId: my.meId!,
+            records: my.records,
+            groupNames: groups,
+            playerNames: players,
+          );
+    if (!mounted) return;
+    setState(() {
+      _me = my.meId;
+      _rows = rows;
+      _loading = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('好友對帳')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-          const Text('以邊個身份睇「佢贏／輸我多少」'),
-          const SizedBox(height: 8),
-          if (_players.isEmpty)
-            const Text('未有玩家')
-          else
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              initialValue: _me,
-              items: [
-                for (final p in _players)
-                  DropdownMenuItem(
-                      value: p.id,
-                      child: Text(p.name,
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+              children: [
+                if (!_loggedIn) ...[
+                  const Text('以邊個身份睇「佢贏／輸我多少」'),
+                  const SizedBox(height: 8),
+                  if (_players.isEmpty)
+                    const Text('未有玩家')
+                  else
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: _me,
+                      items: [
+                        for (final p in _players)
+                          DropdownMenuItem(
+                              value: p.id,
+                              child: Text(p.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (v) async {
+                        setState(() => _me = v);
+                        await _loadLocalLedger();
+                      },
+                    ),
+                  const SizedBox(height: 16),
+                ],
+                Text('分圈子 + 合計',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                if (_rows.isEmpty)
+                  const Text('未有已找數嘅對帳')
+                else
+                  for (final r in _rows)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(r.otherName),
+                      subtitle: Text(
+                        '${r.groupLabel}  ·  ${r.gamesCount} 場  ·  糊${r.hu} 銃${r.chong} 摸${r.zimo}',
+                      ),
+                      trailing: Text(
+                        r.netFromMyView >= 0
+                            ? '佢輸你 \$${moneyAbs(r.netFromMyView)}'
+                            : '佢贏你 \$${moneyAbs(r.netFromMyView)}',
+                        style: TextStyle(
+                          color: r.netFromMyView >= 0
+                              ? const Color(0xFF1B7A4A)
+                              : const Color(0xFFB42318),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
               ],
-              onChanged: (v) async {
-                setState(() => _me = v);
-                await _loadLedger();
-              },
             ),
-          const SizedBox(height: 16),
-          Text('分圈子 + 合計', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          if (_rows.isEmpty)
-            const Text('未有已找數嘅對帳')
-          else
-            for (final r in _rows)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(r.otherName),
-                subtitle: Text(
-                  '${r.groupLabel}  ·  ${r.gamesCount} 場  ·  糊${r.hu} 銃${r.chong} 摸${r.zimo}',
-                ),
-                trailing: Text(
-                  r.netFromMyView >= 0
-                      ? '佢輸你 \$${moneyAbs(r.netFromMyView)}'
-                      : '佢贏你 \$${moneyAbs(r.netFromMyView)}',
-                  style: TextStyle(
-                    color: r.netFromMyView >= 0
-                        ? const Color(0xFF1B7A4A)
-                        : const Color(0xFFB42318),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-        ],
-      ),
     );
   }
+}
+
+/// 由已合併（本機 + 雲端）嘅已找數牌局紀錄計算好友對帳列表（分圈子 + 全部圈子合計）。
+List<LedgerRow> buildLedgerRowsFromRecords({
+  required String myId,
+  required List<SessionRecord> records,
+  Map<String, String> groupNames = const {},
+  Map<String, String> playerNames = const {},
+}) {
+  final buckets = <String, _LedgerAcc>{};
+
+  void addFlow({
+    required String otherId,
+    required String otherName,
+    required String groupKey,
+    required String groupLabel,
+    required double deltaFromMyView,
+    required String sessionId,
+    PlayerCounts? otherCounts,
+  }) {
+    final key = '$otherId|$groupKey';
+    final acc = buckets.putIfAbsent(
+      key,
+      () => _LedgerAcc(
+        otherId: otherId,
+        otherName: otherName,
+        groupId: groupKey,
+        groupLabel: groupLabel,
+      ),
+    );
+    if (otherName.isNotEmpty) acc.otherName = otherName;
+    acc.net += deltaFromMyView;
+    if (acc.sessions.add(sessionId) && otherCounts != null) {
+      acc.hu += otherCounts.hu;
+      acc.chong += otherCounts.chong;
+      acc.zimo += otherCounts.zimo;
+    }
+  }
+
+  for (final r in records) {
+    if (r.live || !r.nets.containsKey(myId)) continue;
+    final transfers =
+        r.transfers.isNotEmpty ? r.transfers : pairFlowsFromNets(r.nets);
+    final gid = (r.groupId != null && r.groupId!.isNotEmpty)
+        ? r.groupId!
+        : (r.groupName != null && r.groupName!.isNotEmpty
+            ? 'name:${r.groupName!}'
+            : '');
+    final gLabel = gid.isEmpty
+        ? ''
+        : (groupNames[gid] ?? r.groupName ?? '已刪除圈子');
+
+    for (final t in transfers) {
+      if (t.fromId != myId && t.toId != myId) continue;
+      final otherId = t.fromId == myId ? t.toId : t.fromId;
+      final delta =
+          t.toId == myId ? t.amount.toDouble() : -t.amount.toDouble();
+      final otherName = r.names[otherId] ?? playerNames[otherId] ?? otherId;
+      final otherCounts = r.counts[otherId];
+
+      addFlow(
+        otherId: otherId,
+        otherName: otherName,
+        groupKey: '',
+        groupLabel: '全部圈子合計',
+        deltaFromMyView: delta,
+        sessionId: r.id,
+        otherCounts: otherCounts,
+      );
+      if (gid.isNotEmpty) {
+        addFlow(
+          otherId: otherId,
+          otherName: otherName,
+          groupKey: gid,
+          groupLabel: gLabel,
+          deltaFromMyView: delta,
+          sessionId: r.id,
+          otherCounts: otherCounts,
+        );
+      }
+    }
+  }
+
+  final out = [
+    for (final a in buckets.values)
+      LedgerRow(
+        otherId: a.otherId,
+        otherName: a.otherName,
+        groupId: a.groupId,
+        groupLabel: a.groupLabel,
+        netFromMyView: a.net,
+        gamesCount: a.sessions.length,
+        hu: a.hu,
+        chong: a.chong,
+        zimo: a.zimo,
+      ),
+  ]..sort((x, y) => y.netFromMyView.abs().compareTo(x.netFromMyView.abs()));
+  return out;
+}
+
+class _LedgerAcc {
+  _LedgerAcc({
+    required this.otherId,
+    required this.otherName,
+    required this.groupId,
+    required this.groupLabel,
+  });
+
+  final String otherId;
+  String otherName;
+  final String groupId;
+  final String groupLabel;
+  double net = 0;
+  final Set<String> sessions = {};
+  int hu = 0;
+  int chong = 0;
+  int zimo = 0;
 }

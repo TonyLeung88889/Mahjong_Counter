@@ -154,6 +154,7 @@ class ScoreEngine {
       final total = rules.selfDrawTotal(draft.faan);
       if (draft.baoPlayerId != null) {
         final bao = draft.baoPlayerId!;
+        bags[bao]!.chong += 1;
         bags[bao]!.amount -= total;
         bags[winner]!.amount += total;
         return;
@@ -178,6 +179,7 @@ class ScoreEngine {
     if (draft.baoPlayerId != null) {
       final bao = draft.baoPlayerId!;
       final total = unit * losers.length;
+      bags[bao]!.chong += 1;
       bags[bao]!.amount -= total;
       bags[winner]!.amount += total;
       return;
@@ -197,6 +199,8 @@ class ScoreEngine {
     final discarder = draft.discarderId!;
     bags[discarder]!.chong += 1;
 
+    final multiWin = draft.winnerIds.length > 1;
+
     for (final winner in draft.winnerIds) {
       bags[winner]!.hu += 1;
       if (rules.isPaoma) {
@@ -215,12 +219,12 @@ class ScoreEngine {
           if (p.id != winner && p.id != discarder) p.id,
       ];
 
-      switch (rules.chongMode) {
-        case ChongMode.full:
-          bags[discarder]!.amount -= payout;
-          bags[winner]!.amount += payout;
-        case ChongMode.half:
-          _splitHalf(bags, winner, discarder, others, payout);
+      // 港式標準：一炮多響由出銃者全包所有贏家，旁家唔使俾錢、贏家之間亦唔互俾。
+      if (multiWin || rules.chongMode == ChongMode.full) {
+        bags[discarder]!.amount -= payout;
+        bags[winner]!.amount += payout;
+      } else {
+        _splitHalf(bags, winner, discarder, others, payout);
       }
     }
   }

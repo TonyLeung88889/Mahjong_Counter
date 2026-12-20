@@ -412,6 +412,47 @@ extension GroupRoutes on Api {
     });
   }
 
+  Future<Response> _deleteGroupMessage(
+      Request request, String groupId, String msgId) async {
+    final uid = _userId(request);
+    if (uid == null) return _json({'error': '未登入'}, status: 401);
+    if (!Api._idPattern.hasMatch(groupId) ||
+        msgId.isEmpty ||
+        msgId.length > 100) {
+      return _json({'error': 'id 無效'}, status: 400);
+    }
+    final g = db.select(
+      'SELECT owner_id, deleted_at FROM friend_groups WHERE id = ?',
+      [groupId],
+    );
+    if (g.isEmpty || g.first['deleted_at'] != null) {
+      return _json({'error': '搵唔到分類'}, status: 404);
+    }
+    final ownerId = g.first['owner_id'] as String;
+    if (!_isGroupMember(groupId, uid, ownerId: ownerId)) {
+      return _json({'error': '唔係成員', 'code': 'NOT_MEMBER'}, status: 403);
+    }
+    final rows = db.select(
+      'SELECT author_id FROM friend_group_messages WHERE id = ? AND group_id = ?',
+      [msgId, groupId],
+    );
+    if (rows.isEmpty) {
+      return _json({'error': '搵唔到訊息'}, status: 404);
+    }
+    final authorId = rows.first['author_id'] as String?;
+    if (authorId != uid && ownerId != uid) {
+      return _json(
+        {'error': '只有發送者或圈主可以刪除訊息', 'code': 'FORBIDDEN'},
+        status: 403,
+      );
+    }
+    db.execute(
+      'DELETE FROM friend_group_messages WHERE id = ? AND group_id = ?',
+      [msgId, groupId],
+    );
+    return _json({'deleted': true, 'id': msgId});
+  }
+
   // ---------- guild 共享快捷玩法 ----------
 
   Map<String, dynamic> _groupPresetJson(Row r) => {

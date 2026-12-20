@@ -113,7 +113,7 @@ void main() {
       expect(w.chong, 0);
     });
 
-    test('包自摸由包家付共收全數', () {
+    test('包自摸由包家付共收全數，並計入包家出銃統計', () {
       final r = engine.score(
         index: 1,
         players: four,
@@ -129,6 +129,8 @@ void main() {
       expect(r.amountOf('e'), -12);
       expect(r.amountOf('s'), 0);
       expect(r.amountOf('n'), 0);
+      expect(r.deltas.firstWhere((d) => d.playerId == 'e').chong, 1);
+      expect(r.deltas.firstWhere((d) => d.playerId == 'w').zimo, 1);
     });
   });
 

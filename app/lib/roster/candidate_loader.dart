@@ -89,23 +89,8 @@ class CandidateLoader {
     final links = await repo.accountLinks();
     final friends = await _friends();
     final me = api?.me;
-    final busy = !checkBusy
-        ? const <String>{}
-        : {
-            ...await repo.accountsInLiveGames(exceptSession: exceptSession),
-            // 我做緊另一場嘅枱主（坐唔坐都算）：一人一場
-            if (me != null &&
-                (await repo.liveSessionIds()).any((s) => s != exceptSession))
-              me.id,
-            ...await _remoteBusy(
-              {
-                ...links.values,
-                for (final f in friends) f.id,
-                if (me != null) me.id,
-              },
-              exceptSession,
-            ),
-          };
+    // 容許同一帳號同時開多場進行中牌局，不再將玩家標為「牌局中」。
+    const busy = <String>{};
     return buildCandidates(
       localPlayers: [for (final p in local) (id: p.id, name: p.name)],
       accountLinks: links,
@@ -116,29 +101,6 @@ class CandidateLoader {
           : (id: me.id, name: me.displayName, username: me.username),
       mePlayerHint: await repo.getKv('me_player_id'),
     );
-  }
-
-  /// 其他枱主記緊嘅進行中牌局（網上先有；失敗就當冇）。
-  Future<Set<String>> _remoteBusy(
-    Set<String> accounts,
-    String? exceptSession,
-  ) async {
-    final api = this.api;
-    if (api == null || !api.hasServer || api.me?.emailVerified != true) {
-      return const {};
-    }
-    // 呢場自己嘅人喺伺服器都係「牌局中」（就係呢場），唔好當佢哋冇得揀
-    final own = exceptSession == null
-        ? const <String>{}
-        : await repo.accountsInSession(exceptSession);
-    try {
-      final busy = await api
-          .liveStatus(accounts.difference(own))
-          .timeout(liveStatusTimeout);
-      return busy;
-    } catch (_) {
-      return const {};
-    }
   }
 
   /// 候選人 + 分類（同圈子共用 groups／group_members）。
@@ -171,6 +133,7 @@ class CandidateLoader {
       if (mePid == null) return;
       byAccount[api.me!.id] = mePid;
       final dirtyIds = await repo.dirtyGroupIds();
+      final friendIds = {for (final f in await _friends()) f.id};
       for (final g in remote) {
         if (g['deletedAt'] != null) continue;
         final gid = g['id'] as String?;
@@ -188,18 +151,26 @@ class CandidateLoader {
               : (un != null && un.isNotEmpty ? un : '牌友');
           var pid = byAccount[accountId];
           if (pid == null) {
-            // 恰好一個同名未連結本機 → 重用，唔好另開「新本機玩家」扮好友
-            final locals = await repo.allPlayers();
-            final links = await repo.accountLinks();
-            final reuse = uniqueUnlinkedLocalId(
-              name: display,
-              localPlayers: [for (final p in locals) (id: p.id, name: p.name)],
-              accountLinks: links,
-              usedPlayers: byAccount.values.toSet(),
-            );
+            // 只有確認好友先自動重用同名未連結本機玩家，避免非好友誤併舊局或觸發 403。
+            final isFriend = friendIds.contains(accountId);
+            String? reuse;
+            if (isFriend) {
+              final locals = await repo.allPlayers();
+              final links = await repo.accountLinks();
+              reuse = uniqueUnlinkedLocalId(
+                name: display,
+                localPlayers: [for (final p in locals) (id: p.id, name: p.name)],
+                accountLinks: links,
+                usedPlayers: byAccount.values.toSet(),
+              );
+            }
             pid = reuse ?? repo.newId();
             await repo.upsertPlayer(Player(id: pid, name: display));
-            await repo.linkAccount(pid, accountId);
+            await repo.linkAccount(
+              pid,
+              accountId,
+              markSessionsPending: isFriend && reuse != null,
+            );
             byAccount[accountId] = pid;
           } else if (display != '牌友') {
             await repo.upsertPlayer(Player(id: pid, name: display));

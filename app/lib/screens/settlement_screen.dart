@@ -124,10 +124,10 @@ class _SettlementScreenState extends State<SettlementScreen> {
               subtitle: Text(
                 adjusted
                     ? (_scale != 1 && _useCap && _capAbs != null
-                        ? '已套用倍率 $_scale 同上限 \$${_capAbs}'
+                        ? '已套用倍率 $_scale 同上限 \$$_capAbs'
                         : _scale != 1
                             ? '已套用倍率 $_scale'
-                            : '已套用上限 \$${_capAbs}')
+                            : '已套用上限 \$$_capAbs')
                     : '倍率／上限；預設原數，主路徑直接確認找數',
                 style: TextStyle(
                   color: adjusted
@@ -295,7 +295,9 @@ class _SettlementScreenState extends State<SettlementScreen> {
               },
               label: Text(adjusted ? '確認調整並找數寫入對帳' : '確認找數並寫入對帳'),
             )
-          else ...[
+          else if (!game.session.isSettled) ...[
+            const Text('進行中（只供預覽，由枱主確認找數）'),
+          ] else ...[
             const Text('已找數'),
             if (game.api != null &&
                 game.api!.hasServer &&

@@ -386,8 +386,12 @@ class SyncService {
     byAccount[me.id] = mePid;
 
     final nameByAccount = <String, String>{me.id: me.displayName};
+    final friendIds = <String>{};
     try {
       final fl = await api.friends();
+      for (final u in fl.friends) {
+        friendIds.add(u.id);
+      }
       for (final u in [...fl.friends, ...fl.incoming, ...fl.outgoing]) {
         nameByAccount[u.id] = u.displayName;
       }
@@ -427,18 +431,26 @@ class SyncService {
         var pid = byAccount[accountId];
         final display = nameByAccount[accountId] ?? '牌友';
         if (pid == null) {
-          // 同名未連結本機恰好一個 → 重用，唔另開列扮「新好友」
-          final locals = await repo.allPlayers();
-          final links = await repo.accountLinks();
-          final reuse = uniqueUnlinkedLocalId(
-            name: display,
-            localPlayers: [for (final x in locals) (id: x.id, name: x.name)],
-            accountLinks: links,
-            usedPlayers: byAccount.values.toSet(),
-          );
+          // 只有確認好友先自動重用同名未連結本機玩家，避免非好友圈子成員誤併舊局或觸發 403。
+          final isFriend = friendIds.contains(accountId);
+          String? reuse;
+          if (isFriend) {
+            final locals = await repo.allPlayers();
+            final links = await repo.accountLinks();
+            reuse = uniqueUnlinkedLocalId(
+              name: display,
+              localPlayers: [for (final x in locals) (id: x.id, name: x.name)],
+              accountLinks: links,
+              usedPlayers: byAccount.values.toSet(),
+            );
+          }
           pid = reuse ?? repo.newId();
           await repo.upsertPlayer(Player(id: pid, name: display));
-          await repo.linkAccount(pid, accountId);
+          await repo.linkAccount(
+            pid,
+            accountId,
+            markSessionsPending: isFriend && reuse != null,
+          );
           byAccount[accountId] = pid;
         } else if (display != '牌友') {
           // 更新舊時同步嘅「牌友」佔位名

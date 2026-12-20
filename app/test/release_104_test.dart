@@ -337,7 +337,7 @@ void main() {
         var done = 0;
         await http.runWithClient(() async {
           await pumpAt(tester, LoginScreen(api: api, onDone: () => done++));
-          expect(find.text('Email'), findsOneWidget);
+          expect(find.text('Email 或用戶名'), findsOneWidget);
           expect(find.byKey(const Key('forgot-password')), findsOneWidget);
           await tester.tap(find.text('未有帳號？去註冊'));
           await settle(tester);

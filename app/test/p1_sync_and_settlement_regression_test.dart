@@ -238,7 +238,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('@'), findsNothing);
-      expect(find.text('Mac Mini 帳號'), findsOneWidget);
+      expect(find.text('雲端帳號'), findsOneWidget);
     }, () => client);
   });
 }

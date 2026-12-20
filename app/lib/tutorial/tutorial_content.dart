@@ -13,6 +13,9 @@ class TutorialPage {
   final String body;
 }
 
+/// App 顯示版本號（同 pubspec.yaml 同步）。
+const appVersionLabel = 'v1.0.53+65';
+
 const tutorialPages = <TutorialPage>[
   TutorialPage(
     icon: 'waving_hand',
@@ -81,7 +84,7 @@ const tutorialPages = <TutorialPage>[
     icon: 'balance',
     title: '對帳點樣計',
     body: '「總共輸給你／贏你」係用每一場嘅淨額比例分拆，唔係逐鋪流水互轉。\n'
-        '贏家之間唔互轉；輸家按各贏家佔總贏嘅比例分——金額可有 1 位小數。\n'
+        '贏家之間唔互轉；輸家按各贏家佔總贏嘅比例分——金額可有 2 位小數。\n'
         '好友檔／對帳頁有「？」解釋。刪好友唔會清掉歷史對帳數字。',
   ),
   TutorialPage(

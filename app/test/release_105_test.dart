@@ -233,7 +233,7 @@ void main() {
       await http.runWithClient(() async {
         await pumpAt(tester, LoginScreen(api: api, onDone: () {}));
         await tester.enterText(
-            find.widgetWithText(TextField, 'Email'), 'ming');
+            find.byKey(const Key('login-identifier')), 'ming');
         await tester.enterText(find.widgetWithText(TextField, '密碼'), 'pw12');
         await tester.ensureVisible(find.byKey(const Key('login-submit')));
         await tester.tap(find.byKey(const Key('login-submit')));

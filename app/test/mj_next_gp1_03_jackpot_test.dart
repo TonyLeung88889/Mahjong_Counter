@@ -61,14 +61,11 @@ void main() {
     await pumpSettle(tester);
   }
 
-  testWidgets('清章見 Jackpot 開關，預設關', (tester) async {
+  testWidgets('清章開枱唔再顯示 Jackpot 開關', (tester) async {
     final r = await repo();
     await openSetup(tester, r);
     await expandAdvanced(tester);
-    expect(find.byKey(const Key('hk-jackpot')), findsOneWidget);
-    final tile =
-        tester.widget<SwitchListTile>(find.byKey(const Key('hk-jackpot')));
-    expect(tile.value, isFalse);
+    expect(find.byKey(const Key('hk-jackpot')), findsNothing);
   });
 
   testWidgets('跑馬開枱無 Jackpot 開關', (tester) async {
@@ -82,26 +79,6 @@ void main() {
     final r = await repo();
     await openSetup(tester, r, mode: GameMode.poker);
     expect(find.byKey(const Key('hk-jackpot')), findsNothing);
-  });
-
-  testWidgets('開 Jackpot 寫入 rules_json', (tester) async {
-    final r = await repo();
-    await openSetup(tester, r);
-    await expandAdvanced(tester);
-    await tester.ensureVisible(find.byKey(const Key('hk-jackpot')));
-    await tester.tap(find.byKey(const Key('hk-jackpot')));
-    await tester.pump();
-    final tile =
-        tester.widget<SwitchListTile>(find.byKey(const Key('hk-jackpot')));
-    expect(tile.value, isTrue);
-
-    await r.saveLastRules(null, const RuleSet(jackpotEnabled: true));
-    await openSetup(tester, r);
-    await expandAdvanced(tester);
-    expect(
-      tester.widget<SwitchListTile>(find.byKey(const Key('hk-jackpot'))).value,
-      isTrue,
-    );
   });
 
 

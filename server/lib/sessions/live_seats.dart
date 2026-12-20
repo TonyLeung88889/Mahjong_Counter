@@ -20,33 +20,19 @@ class LiveSeatRepository {
         [_now - liveSeatTtl.inMilliseconds],
       );
 
-  /// [userIds] 入面已經喺**另一場**進行中牌局嘅人。
+  /// 容許同一帳號同時參與多場進行中牌局（不再觸發 409 IN_LIVE_GAME）。
   Set<String> busyElsewhere(String sessionId, Iterable<String> userIds) {
     releaseStale();
-    final out = <String>{};
-    for (final u in userIds) {
-      final rows = db.select(
-        'SELECT 1 FROM live_seats WHERE user_id = ? AND session_id != ?',
-        [u, sessionId],
-      );
-      if (rows.isNotEmpty) out.add(u);
-    }
-    return out;
+    return const {};
   }
 
-  /// 喺進行中牌局嘅人（[userIds] 入面）。
+  /// 容許同一帳號同時開多場牌局，不再將好友標為「牌局中」灰掉。
   Set<String> busy(Iterable<String> userIds) {
     releaseStale();
-    return {
-      for (final u in userIds)
-        if (db.select(
-            'SELECT 1 FROM live_seats WHERE user_id = ?', [u]).isNotEmpty)
-          u,
-    };
+    return const {};
   }
 
-  /// 喺 transaction 入面叫：呢場嘅座位變成 [seated]（其他人放返）。
-  /// 有人已經喺第二場就會撞 PRIMARY KEY（SqliteException）。
+  /// 喺 transaction 入面叫：記錄呢場嘅活躍座位（容許同一帳號有多場進行中）。
   void claim(String sessionId, Set<String> seated) {
     db.execute(
       'DELETE FROM live_seats WHERE session_id = ?',
@@ -54,7 +40,7 @@ class LiveSeatRepository {
     );
     for (final u in seated) {
       db.execute(
-        'INSERT INTO live_seats (user_id, session_id, updated_at) '
+        'INSERT OR REPLACE INTO live_seats (user_id, session_id, updated_at) '
         'VALUES (?, ?, ?)',
         [u, sessionId, _now],
       );

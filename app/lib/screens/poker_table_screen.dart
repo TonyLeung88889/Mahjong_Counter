@@ -1048,37 +1048,45 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                 title: const Text('最終籌碼'),
                 content: SizedBox(
                   width: 320,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '合計要等於買入總籌碼（$expectTotal）。改完一人記得調其他人。',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      const SizedBox(height: 8),
-                      for (final p in game.players)
-                        TextField(
-                          key: Key('poker-final-chips-${p.id}'),
-                          controller: ctrls[p.id],
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly
-                          ],
-                          decoration: InputDecoration(labelText: p.name),
-                          onChanged: (_) => setLocal(() {}),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '合計要等於買入總籌碼（$expectTotal）。改完一人記得調其他人。',
+                          style: const TextStyle(fontSize: 12),
                         ),
-                      const SizedBox(height: 8),
-                      Text(
-                        balanced ? '合計 $total ✓' : '合計 $total（應為 $expectTotal）',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: balanced
-                              ? const Color(0xFF1B7A4A)
-                              : const Color(0xFFB42318),
+                        const SizedBox(height: 12),
+                        for (final p in game.players)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: TextField(
+                              key: Key('poker-final-chips-${p.id}'),
+                              controller: ctrls[p.id],
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly
+                              ],
+                              decoration: InputDecoration(
+                                labelText: p.name,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              onChanged: (_) => setLocal(() {}),
+                            ),
+                          ),
+                        Text(
+                          balanced ? '合計 $total ✓' : '合計 $total（應為 $expectTotal）',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: balanced
+                                ? const Color(0xFF1B7A4A)
+                                : const Color(0xFFB42318),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 actions: [

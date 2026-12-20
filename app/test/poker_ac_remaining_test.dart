@@ -21,7 +21,7 @@ void main() {
     repo = GameRepository(db);
   });
 
-  Future<GameSession> _pokerSession({
+  Future<GameSession> pokerSession({
     required String groupId,
     required List<Player> players,
   }) async {
@@ -50,13 +50,13 @@ void main() {
     final g1 = (await repo.createGroup('G1')).id;
     final g2 = (await repo.createGroup('G2')).id;
 
-    final s1 = await _pokerSession(groupId: g1, players: [a, b]);
+    final s1 = await pokerSession(groupId: g1, players: [a, b]);
     // Simulate settle nets via settle adjust: A +50, B -50
     s1.recordSettleAdjust({'a': 50, 'b': -50});
     await repo.insertExtra(s1.id, s1.extras.last);
     await repo.settleSession(s1);
 
-    final s2 = await _pokerSession(groupId: g2, players: [a, b]);
+    final s2 = await pokerSession(groupId: g2, players: [a, b]);
     s2.recordSettleAdjust({'a': 20, 'b': -20});
     await repo.insertExtra(s2.id, s2.extras.last);
     await repo.settleSession(s2);
@@ -103,7 +103,7 @@ void main() {
     await repo.upsertPlayer(a);
     await repo.upsertPlayer(b);
     final g = (await repo.createGroup('G')).id;
-    final s = await _pokerSession(groupId: g, players: [a, b]);
+    final s = await pokerSession(groupId: g, players: [a, b]);
     s.recordSettleAdjust({'a': 40, 'b': -40});
     await repo.insertExtra(s.id, s.extras.last);
     await repo.settleSession(s);

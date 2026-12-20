@@ -8,6 +8,7 @@ import 'package:scoring/scoring.dart';
 import '../data/game_repository.dart';
 import '../media/avatar_actions.dart';
 import '../net/api_client.dart';
+import '../roster/candidates.dart';
 import '../stats/csv_export.dart';
 import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
@@ -67,7 +68,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _load({bool sync = false}) async {
     if (sync && widget.api.me != null) {
       final n = await SyncService(widget.repo, widget.api).sync();
-      if (n > 0) _syncNote = '已同步 $n 場去 Mac Mini';
+      if (n > 0) _syncNote = '已同步 $n 場到雲端';
     }
     final players = await widget.repo.allPlayers();
     final data = await loadMyRecords(widget.repo, widget.api);
@@ -218,7 +219,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Text(
                           me == null
                               ? '單機模式 · 未登入'
-                              : '@${me.username} · 已連 Mac Mini',
+                              : '@${me.username} · 已連雲端伺服器',
                           style: const TextStyle(color: Color(0x991C140E)),
                         ),
                         if (me != null && PremiumScope.unlocked(context)) ...[
@@ -240,7 +241,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ],
               ),
-              if (_players.isNotEmpty) ...[
+              if (me == null && _players.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   isExpanded: true,
@@ -252,10 +253,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   items: [
                     for (final p in _players)
-                      DropdownMenuItem(
-                          value: p.id,
-                          child: Text(p.name,
-                              maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      if (p.id == meId ||
+                          !isAutoPlaceholderPlayerName(p.name))
+                        DropdownMenuItem(
+                            value: p.id,
+                            child: Text(p.name,
+                                maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) async {
                     if (v == null) return;
@@ -404,7 +407,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                '包括 $_remoteOnly 場喺其他機記、由 Mac Mini 同步返嚟',
+                '包括 $_remoteOnly 場喺其他裝置記、由雲端同步返嚟',
                 style: const TextStyle(fontSize: 12, color: Color(0x991C140E)),
               ),
             ),

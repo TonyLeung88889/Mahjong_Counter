@@ -33,7 +33,7 @@ void main() {
     expect(amounts, containsAll([60, 30, 40, 20]));
   });
 
-  test('除唔盡金額 JSON 保留 1 位小數', () {
+  test('除唔盡金額 JSON 保留 2 位小數', () {
     final nets = {'A': 100, 'B': 50, 'C': -100, 'D': -50};
     final r = SessionRecord(
       id: 's2',
@@ -50,7 +50,7 @@ void main() {
       for (final t in (wire['transfers'] as List).cast<Map<String, dynamic>>())
         '${t['from']}→${t['to']}': t['amount']
     };
-    expect(amounts['C→A'], 66.7);
-    expect(amounts['C→B'], 33.3);
+    expect(amounts['C→A'], 66.67);
+    expect(amounts['C→B'], 33.33);
   });
 }

@@ -76,8 +76,7 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 港麻炸糊包自摸（預設唔包）。
   bool _falseHuBao = false;
 
-  /// G-P1-03：清章 Jackpot 獎池（預設關）。
-  bool _jackpotEnabled = false;
+
   int _minFaan = 0;
   int _capFaan = 10;
 
@@ -89,6 +88,7 @@ class _SetupScreenState extends State<SetupScreen> {
   List<SavedRulesPreset> _presets = [];
   List<Map<String, dynamic>> _guildPresets = [];
   String? _groupId;
+  String? _selectedPresetKey;
   List<Candidate> _candidates = [];
   RosterData? _roster;
   final _search = TextEditingController();
@@ -126,7 +126,7 @@ class _SetupScreenState extends State<SetupScreen> {
       final self = candidates.where((c) => c.self).firstOrNull;
       final me =
           self ?? candidates.where((c) => c.playerId == meId).firstOrNull;
-      if (me != null && !me.busy) _fill(0, me);
+      if (me != null) _fill(0, me);
     });
     // initialMode 有指定（例如由「開跑馬仔」入嚟）就唔好蓋過。
     if (widget.initialMode == GameMode.hongKong) {
@@ -334,7 +334,7 @@ class _SetupScreenState extends State<SetupScreen> {
       selfDrawMultiplier: defaultSelfDrawMultiplier,
       zimoRuleVersion: currentZimoRuleVersion,
       falseHuBao: _falseHuBao,
-      jackpotEnabled: _jackpotEnabled,
+      jackpotEnabled: false,
       minFaan: _minFaan,
       capFaan: _capFaan,
       capMoney: _capMoneyValue,
@@ -361,7 +361,6 @@ class _SetupScreenState extends State<SetupScreen> {
     } else {
       _chong = r.chongMode;
       _falseHuBao = r.falseHuBao;
-      _jackpotEnabled = r.jackpotEnabled;
       _minFaan = r.minFaan;
       _capFaan = r.capFaan;
       _capFaanCustom.text =
@@ -536,8 +535,7 @@ class _SetupScreenState extends State<SetupScreen> {
   void _ensurePokerSeats() {
     final need = _pokerSeatCount - 4;
     while (_extraPokerNameCtrls.length < need) {
-      final i = 4 + _extraPokerNameCtrls.length;
-      _extraPokerNameCtrls.add(TextEditingController(text: '玩家${i + 1}'));
+      _extraPokerNameCtrls.add(TextEditingController());
       _extraPokerPicked.add(null);
     }
     while (_extraPokerNameCtrls.length > need && need >= 0) {
@@ -554,9 +552,10 @@ class _SetupScreenState extends State<SetupScreen> {
     final picks = _mode == GameMode.poker
         ? [..._picked, ..._extraPokerPicked].take(_pokerSeatCount).toList()
         : _picked;
+    final rawNames = [for (final c in ctrls) c.text.trim()];
     final names = [
-      for (var i = 0; i < ctrls.length; i++)
-        ctrls[i].text.trim().isEmpty ? '玩家${i + 1}' : ctrls[i].text.trim(),
+      for (var i = 0; i < rawNames.length; i++)
+        rawNames[i].isEmpty ? '玩家${i + 1}' : rawNames[i],
     ];
     if (_mode == GameMode.poker) {
       final chips = int.tryParse(_pokerChips.text.trim()) ?? 0;
@@ -589,26 +588,17 @@ class _SetupScreenState extends State<SetupScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(dup)));
       return;
     }
-    // 冇撳 chip 但打咗一個舊玩家嘅名：沿用舊玩家。
+    // 留空自動產生「玩家1..9」唔重用舊紀錄；打咗實名（例如「阿明」）先沿用同名本機玩家。
     final chosen = [
       for (var i = 0; i < names.length; i++)
-        picks[i] ??
-            _candidates
-                .where((c) => c.playerId != null && c.name == names[i])
-                .firstOrNull,
+        rawNames[i].isEmpty
+            ? null
+            : (picks[i] ??
+                _candidates
+                    .where((c) => c.playerId != null && c.name == names[i])
+                    .firstOrNull),
     ];
-    // 一個帳號只可以喺一場未完嘅牌局（客人唔計）
-    final busyNow = await widget.repo.accountsInLiveGames();
-    final busy = chosen.where((c) =>
-        c != null &&
-        (c.busy || (c.accountId != null && busyNow.contains(c.accountId))));
-    if (busy.isNotEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${busy.first!.name} $busyLabel')),
-      );
-      return;
-    }
+
     final players = <Player>[];
     for (var i = 0; i < names.length; i++) {
       players.add(await _loader.materialize(chosen[i], names[i]));
@@ -741,23 +731,31 @@ class _SetupScreenState extends State<SetupScreen> {
                 GestureDetector(
                   key: Key('rules-preset-${p.id}'),
                   onLongPress: () => _managePreset(p),
-                  child: ActionChip(
+                  child: ChoiceChip(
                     avatar: const Icon(Icons.star_outline, size: 16),
                     label: Text(p.name,
                         maxLines: 1, overflow: TextOverflow.ellipsis),
-                    onPressed: () => setState(() => _applyRules(p.rules)),
+                    selected: _selectedPresetKey == 'mine:${p.id}',
+                    selectedColor: AppColors.goldSoft,
+                    onSelected: (_) => setState(() {
+                      _selectedPresetKey = 'mine:${p.id}';
+                      _applyRules(p.rules);
+                    }),
                   ),
                 ),
               for (final g in _groups)
                 if (g.rulesJson != null && g.rulesJson!.isNotEmpty)
-                  ActionChip(
+                  ChoiceChip(
                     avatar: const Icon(Icons.bookmark, size: 16),
                     label: Text('${g.name}預設',
                         maxLines: 1, overflow: TextOverflow.ellipsis),
-                    onPressed: () async {
+                    selected: _selectedPresetKey == 'group:${g.id}',
+                    selectedColor: AppColors.goldSoft,
+                    onSelected: (_) async {
                       final r = await widget.repo.defaultRulesFor(g.id);
                       if (r == null || !mounted) return;
                       setState(() {
+                        _selectedPresetKey = 'group:${g.id}';
                         _groupId = g.id;
                         _applyRules(r);
                       });
@@ -765,27 +763,37 @@ class _SetupScreenState extends State<SetupScreen> {
                     },
                   ),
               for (final p in _guildPresets)
-                ActionChip(
+                ChoiceChip(
                   key: Key('guild-preset-${p['id']}'),
                   avatar: const Icon(Icons.groups_outlined, size: 16),
                   label: Text(p['name'] as String? ?? '',
                       maxLines: 1, overflow: TextOverflow.ellipsis),
-                  onPressed: () {
+                  selected: _selectedPresetKey == 'guild:${p['id']}',
+                  selectedColor: AppColors.goldSoft,
+                  onSelected: (_) {
                     try {
                       final raw = p['rulesJson'];
                       final map = raw is String
                           ? jsonDecode(raw) as Map<String, dynamic>
                           : raw as Map<String, dynamic>;
-                      setState(() => _applyRules(RuleSet.fromJson(map)));
+                      setState(() {
+                        _selectedPresetKey = 'guild:${p['id']}';
+                        _applyRules(RuleSet.fromJson(map));
+                      });
                     } on Object {
                       // ignore bad preset
                     }
                   },
                 ),
               for (final p in builtInRulesPresets())
-                ActionChip(
+                ChoiceChip(
                   label: Text(p.label),
-                  onPressed: () => setState(() => _applyRules(p.rules)),
+                  selected: _selectedPresetKey == 'builtin:${p.label}',
+                  selectedColor: AppColors.goldSoft,
+                  onSelected: (_) => setState(() {
+                    _selectedPresetKey = 'builtin:${p.label}';
+                    _applyRules(p.rules);
+                  }),
                 ),
             ],
           ),
@@ -877,6 +885,8 @@ class _SetupScreenState extends State<SetupScreen> {
                         labelText: _mode == GameMode.poker
                             ? '座位 ${i + 1}'
                             : seatWind(i),
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        hintText: '留空自動叫「玩家${i + 1}」',
                       ),
                     ),
                     if (_candidates.isNotEmpty) ...[
@@ -902,7 +912,7 @@ class _SetupScreenState extends State<SetupScreen> {
                   Text('進階規則', style: Theme.of(context).textTheme.titleMedium),
               subtitle: Text(_mode == GameMode.paoma
                   ? '跑馬進階／槓碼'
-                  : '全／半銃、起糊、炸糊包自摸、Jackpot'),
+                  : '全／半銃、起糊、炸糊包自摸'),
               onExpansionChanged: (_) => setState(() {}),
               children: [
                 if (_mode == GameMode.paoma)
@@ -939,16 +949,6 @@ class _SetupScreenState extends State<SetupScreen> {
                     value: _falseHuBao,
                     onChanged: (v) => setState(() => _falseHuBao = v),
                   ),
-                  SwitchListTile(
-                    key: const Key('hk-jackpot'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Jackpot 獎池'),
-                    subtitle: const Text(
-                      '開＝每鋪每人注入 1×底（baseUnit）入獎池；食糊／自摸派晒獎池；找數退剩餘。關＝計分同舊。開枱後鎖定，唔可以中途開／關',
-                    ),
-                    value: _jackpotEnabled,
-                    onChanged: (v) => setState(() => _jackpotEnabled = v),
-                  ),
                 ],
               ],
             ),
@@ -982,7 +982,10 @@ class _SetupScreenState extends State<SetupScreen> {
           ButtonSegment(value: GameMode.poker, label: Text('德州')),
         ],
         selected: {_mode},
-        onSelectionChanged: (s) => setState(() => _mode = s.first),
+        onSelectionChanged: (s) => setState(() {
+          _mode = s.first;
+          _selectedPresetKey = null;
+        }),
       ),
       const SizedBox(height: 12),
       if (_mode == GameMode.poker) ...[
@@ -1370,14 +1373,15 @@ class _FaanTable extends StatelessWidget {
           Text(
             '自摸固定 ×${fmtMultiplier(rules.selfDrawMultiplier)}：'
             '每家 = 出銃×${fmtMultiplier(rules.selfDrawMultiplier)}÷3；'
-            '例出銃 \$256 → 每家 \$128、共收 \$384',
+            '例封頂出銃 \$${rows.last.discard} → 每家 \$${rows.last.selfDrawEach}、共收 \$${rows.last.selfDrawTotal}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           Text(
             '詐糊／炸糊跟自摸每家'
             '${rules.falseHuBao ? "（包自摸）" : ""}：'
             '每家 \$${rules.falseHuEach}，合共 \$${rules.falseHuTotal}'
-            '（封頂 \$256：唔包每家 \$128／共 \$384；包每家 \$384／共 \$1152）',
+            '（唔包每家 \$${rows.last.selfDrawEach}／共 \$${rows.last.selfDrawTotal}；'
+            '包每家 \$${rows.last.selfDrawTotal}／共 \$${rows.last.selfDrawTotal * 3}）',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

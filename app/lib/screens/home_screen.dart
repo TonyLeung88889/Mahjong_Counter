@@ -253,7 +253,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       onPressed: () async {
                         await Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => LedgerScreen(repo: widget.repo),
+                            builder: (_) => LedgerScreen(
+                              repo: widget.repo,
+                              api: widget.api,
+                            ),
                           ),
                         );
                         await _reload();
@@ -295,81 +298,105 @@ class _HomeScreenState extends State<HomeScreen> {
               if (PremiumScope.unlocked(context))
                 LiveGamesSection(api: widget.api, repo: widget.repo),
               if (_daySessions.isNotEmpty)
-                SizedBox(
-                  height: 78,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    itemCount: _daySessions.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (context, i) {
-                      final d = _daySessions[i];
-                      return PaperCard(
-                        key: ValueKey('day-session-${d.id}'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => DaySessionScreen(
-                                dayId: d.id,
-                                dayRepo: _dayRepo,
-                                gameRepo: widget.repo,
-                                api: widget.api,
-                              ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final single = _daySessions.length == 1;
+                    return SizedBox(
+                      height: 78,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        itemCount: _daySessions.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, i) {
+                          final d = _daySessions[i];
+                          final card = PaperCard(
+                            key: ValueKey('day-session-${d.id}'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
                             ),
-                          );
-                          await _reload();
-                        },
-                        onLongPress: () => _deleteDaySession(d),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  d.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13,
+                            onTap: () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => DaySessionScreen(
+                                    dayId: d.id,
+                                    dayRepo: _dayRepo,
+                                    gameRepo: widget.repo,
+                                    api: widget.api,
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0x991C140E),
+                              );
+                              await _reload();
+                            },
+                            onLongPress: () => _deleteDaySession(d),
+                            child: Row(
+                              mainAxisSize: single
+                                  ? MainAxisSize.max
+                                  : MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  fit: single ? FlexFit.tight : FlexFit.loose,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        d.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0x991C140E),
+                                        ),
+                                      ),
+                                    ],
                                   ),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  tooltip: '刪除全日局',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    size: 18,
+                                    color: AppColors.lacquer,
+                                  ),
+                                  onPressed: () => _deleteDaySession(d),
                                 ),
                               ],
                             ),
-                            const SizedBox(width: 4),
-                            IconButton(
-                              tooltip: '刪除全日局',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 28,
-                                minHeight: 28,
-                              ),
-                              icon: const Icon(
-                                Icons.delete_outline,
-                                size: 18,
-                                color: AppColors.lacquer,
-                              ),
-                              onPressed: () => _deleteDaySession(d),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+                          );
+                          if (single) {
+                            return SizedBox(
+                              width: (constraints.maxWidth - 32)
+                                  .clamp(220.0, double.infinity),
+                              child: card,
+                            );
+                          }
+                          return ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 220),
+                            child: card,
+                          );
+                        },
+                      ),
+                    );
+                  },
                 ),
               Expanded(
                 child: _loading
@@ -384,7 +411,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           )
                         : ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 210),
                             itemCount: _sessions.length,
                             separatorBuilder: (_, __) =>
                                 const SizedBox(height: 12),

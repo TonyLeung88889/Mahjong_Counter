@@ -9,6 +9,7 @@ import '../net/api_client.dart';
 import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
 import '../roster/candidate_loader.dart';
+import '../roster/candidates.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/avatar.dart';
@@ -56,11 +57,14 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       ? null
       : headToHead(_meId!, _targetId!, filterByMode(_records, _mode));
   List<Player> _players = [];
+  Map<String, String> _accountLinks = const {};
+  List<Candidate> _friends = const [];
   String? _note;
   FriendRelation _relation = FriendRelation.none;
   String? _username;
   List<int> _apiPlacements = const [];
   bool _relationBusy = false;
+  int _linkGen = 0;
 
   @override
   void initState() {
@@ -72,15 +76,16 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     final repo = widget.repo;
     String? localId = widget.otherId;
     String? accountId = widget.remote?.id;
-    if (localId != null && localId.startsWith('u:')) {
+    if (accountId != null) {
+      // 以本機資料庫實際連結為準：同名未連結本機玩家唔應被誤當已連結。
+      localId = await repo.playerForAccount(accountId);
+    } else if (localId != null && localId.startsWith('u:')) {
       accountId = localId.substring(2);
       localId = await repo.playerForAccount(accountId);
     } else if (localId != null && localId.startsWith('g:')) {
       // 伺服器上嘅臨時玩家：冇本機紀錄。
     } else if (localId != null) {
-      accountId ??= await repo.accountOf(localId);
-    } else if (accountId != null) {
-      localId = await repo.playerForAccount(accountId);
+      accountId = await repo.accountOf(localId);
     }
 
     final data = await loadMyRecords(repo, widget.api);
@@ -151,6 +156,22 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       avatar = await SyncService(repo, widget.api).remoteAvatar(accountId);
     }
     final players = await repo.allPlayers();
+    final accountLinks = await repo.accountLinks();
+    var friends = const <Candidate>[];
+    if (localId != null && accountId == null && widget.api.me != null) {
+      try {
+        final linkedAccountIds = accountLinks.values.toSet();
+        final cands = await CandidateLoader(repo, widget.api)
+            .load(checkBusy: false);
+        friends = [
+          for (final c in cands)
+            if (c.friend &&
+                c.accountId != null &&
+                !linkedAccountIds.contains(c.accountId))
+              c,
+        ];
+      } catch (_) {}
+    }
     if ((username == null || username.isEmpty) &&
         accountId != null &&
         widget.api.me != null &&
@@ -176,12 +197,15 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       _accountId = accountId;
       _avatar = avatar;
       _players = players;
+      _accountLinks = accountLinks;
+      _friends = friends;
       _note = note;
       _records = records;
       _targetId = targetId;
       _relation = relation;
       _username = username;
       _apiPlacements = apiPlacements;
+      _linkGen++;
       _loading = false;
     });
   }
@@ -227,7 +251,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
               children: [
-                _header(context),
+                _header(),
                 const SizedBox(height: 12),
                 if (_note != null)
                   Padding(
@@ -272,7 +296,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     );
   }
 
-  Widget _header(BuildContext context) {
+  Widget _header() {
     final remote = widget.remote;
     final canEditLocal =
         _localId != null && _localId != _meId && _accountId == null;
@@ -304,7 +328,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                           ? '@$_username'
                           : ((remote != null && remote.username.isNotEmpty)
                               ? '@${remote.username}'
-                              : (_accountId != null ? 'Mac Mini 帳號' : '本機牌友')),
+                              : (_accountId != null ? '雲端帳號' : '本機牌友')),
                       style: const TextStyle(color: Color(0x991C140E)),
                     ),
                   ],
@@ -333,14 +357,65 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                 label: const Text('幫佢換頭像（只存本機）'),
               ),
             ),
-          if (remote != null && widget.api.me != null) ...[
+          if (canEditLocal && widget.api.me != null && _friends.isNotEmpty) ...[
             const SizedBox(height: 8),
             DropdownButtonFormField<String?>(
               isExpanded: true,
-              key: ValueKey('link-$_localId'),
+              key: ValueKey('link-friend-$_localId'),
+              initialValue: null,
+              decoration: const InputDecoration(
+                labelText: '連結到好友帳號（同步未註冊前戰績）',
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem(
+                    value: null,
+                    child: Text('未連結（純本機玩家）',
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+                for (final f in _friends)
+                  DropdownMenuItem(
+                      value: f.accountId,
+                      child: Text(f.name,
+                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (accId) async {
+                if (accId == null || _localId == null) return;
+                String? friendName;
+                for (final f in _friends) {
+                  if (f.accountId == accId) {
+                    friendName = f.name;
+                    break;
+                  }
+                }
+                await widget.repo.linkAccount(
+                  _localId!,
+                  accId,
+                  displayName: friendName,
+                );
+                final outcome =
+                    await SyncService(widget.repo, widget.api).syncDetailed();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(_linkSyncMessage('已連結好友帳號', outcome)),
+                    ),
+                  );
+                }
+                await _load();
+              },
+            ),
+          ],
+          if (_accountId != null &&
+              _accountId != widget.api.me?.id &&
+              widget.api.me != null &&
+              _relation == FriendRelation.friend) ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String?>(
+              isExpanded: true,
+              key: ValueKey('link-$_localId-$_linkGen'),
               initialValue: _localId,
               decoration: const InputDecoration(
-                labelText: '對應本機玩家（用嚟合併戰績同頭像）',
+                labelText: '對應本機玩家（合併並同步未註冊前戰績）',
                 isDense: true,
               ),
               items: [
@@ -349,7 +424,10 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                     child: Text('未連結',
                         maxLines: 1, overflow: TextOverflow.ellipsis)),
                 for (final p in _players)
-                  if (p.id != _meId)
+                  if (p.id != _meId &&
+                      (p.id == _localId ||
+                          (_accountLinks[p.id] == null &&
+                              !isAutoPlaceholderPlayerName(p.name))))
                     DropdownMenuItem(
                         value: p.id,
                         child: Text(p.name,
@@ -361,7 +439,20 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                     await widget.repo.linkAccount(_localId!, null);
                   }
                 } else {
-                  await widget.repo.linkAccount(v, remote.id);
+                  await widget.repo.linkAccount(
+                    v,
+                    _accountId!,
+                    displayName: _name,
+                  );
+                  final outcome =
+                      await SyncService(widget.repo, widget.api).syncDetailed();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(_linkSyncMessage('已連結本機玩家', outcome)),
+                      ),
+                    );
+                  }
                 }
                 await _load();
               },
@@ -370,6 +461,16 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         ],
       ),
     );
+  }
+
+  String _linkSyncMessage(String prefix, SyncOutcome outcome) {
+    if (outcome.offline) return '$prefix，有網時會自動同步過往牌局';
+    if (outcome.premiumRequired) return '$prefix（需要 Premium 先可以同步雲端戰績）';
+    if (outcome.emailUnverified) return '$prefix（請先驗證電郵再同步）';
+    if (outcome.errorMessage != null) {
+      return '$prefix，但同步未完成：${outcome.errorMessage}';
+    }
+    return '$prefix，過往牌局已同步到對方帳號';
   }
 
   Future<void> _addFriend() async {
@@ -521,7 +622,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                     content: const Text(
                       '每一場用四人嗰場嘅淨輸贏比例分拆：'
                       '輸家按各贏家佔總贏嘅比例俾錢；贏家之間唔互轉。'
-                      '每筆計到 1 位小數。\n\n'
+                      '每筆計到 2 位小數。\n\n'
                       '想睇逐鋪流水，撳下面「睇流水」。',
                     ),
                     actions: [

@@ -121,7 +121,9 @@ class PushService {
     } else {
       try {
         await api.setPushEnabled(true);
-      } on ApiException {}
+      } on ApiException {
+        // 離線：下次 sync 再對齊
+      }
       await syncToken();
     }
   }

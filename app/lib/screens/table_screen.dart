@@ -219,7 +219,13 @@ class TableScreen extends StatelessWidget {
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.goldSoft,
-                            side: const BorderSide(color: AppColors.gold),
+                            disabledForegroundColor:
+                                AppColors.goldSoft.withValues(alpha: 0.35),
+                            side: BorderSide(
+                              color: game.locked
+                                  ? AppColors.gold.withValues(alpha: 0.25)
+                                  : AppColors.gold,
+                            ),
                           ),
                           onPressed: game.locked
                               ? null
@@ -234,7 +240,13 @@ class TableScreen extends StatelessWidget {
                           child: OutlinedButton(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppColors.goldSoft,
-                              side: const BorderSide(color: AppColors.gold),
+                              disabledForegroundColor:
+                                  AppColors.goldSoft.withValues(alpha: 0.35),
+                              side: BorderSide(
+                                color: game.locked
+                                    ? AppColors.gold.withValues(alpha: 0.25)
+                                    : AppColors.gold,
+                              ),
                             ),
                             onPressed: game.locked
                                 ? null
@@ -262,8 +274,12 @@ class TableScreen extends StatelessWidget {
                             ),
                           );
                         },
-                        child: const FittedBox(
-                            fit: BoxFit.scaleDown, child: Text('找數')),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            !host && !game.session.isSettled ? '預覽找數' : '找數',
+                          ),
+                        ),
                       ),
                     ),
                     if (host) ...[
@@ -271,6 +287,12 @@ class TableScreen extends StatelessWidget {
                       Expanded(
                         flex: 2,
                         child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            disabledBackgroundColor:
+                                Colors.white.withValues(alpha: 0.14),
+                            disabledForegroundColor:
+                                AppColors.goldSoft.withValues(alpha: 0.45),
+                          ),
                           onPressed: game.locked
                               ? null
                               : () => showRecordHandSheet(context, game),
@@ -718,6 +740,9 @@ class _JoinCodeBanner extends StatefulWidget {
 class _JoinCodeBannerState extends State<_JoinCodeBanner> {
   String? _code;
   bool _loading = true;
+  bool _regenerating = false;
+  bool _revoking = false;
+  bool _revoked = false;
   bool _alive = true;
 
   @override
@@ -759,6 +784,82 @@ class _JoinCodeBannerState extends State<_JoinCodeBanner> {
     });
   }
 
+  Future<void> _regenerate() async {
+    if (_regenerating || _revoking) return;
+    final api = widget.game.api;
+    if (api == null) return;
+    setState(() => _regenerating = true);
+    try {
+      final next = await api.regenerateJoinCode(widget.sessionId);
+      if (next != null && next.isNotEmpty) {
+        await widget.game.repo.saveJoinCode(widget.sessionId, next);
+        if (mounted && _alive) {
+          setState(() {
+            _code = next;
+            _revoked = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已更新房間碼（舊碼已失效）')),
+          );
+        }
+      }
+    } on Object {
+      if (mounted && _alive) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('重設房間碼失敗，請稍後再試')),
+        );
+      }
+    } finally {
+      if (mounted && _alive) setState(() => _regenerating = false);
+    }
+  }
+
+  Future<void> _revoke() async {
+    if (_regenerating || _revoking) return;
+    final api = widget.game.api;
+    if (api == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('撤銷房間碼？'),
+        content: const Text('撤銷後呢個房間碼會即時失效，其他人唔可以再用舊碼入房；隨時可以再重設新碼。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('撤銷'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || !_alive) return;
+    setState(() => _revoking = true);
+    try {
+      await api.revokeJoinCode(widget.sessionId);
+      await widget.game.repo.saveJoinCode(widget.sessionId, null);
+      if (mounted && _alive) {
+        setState(() {
+          _code = null;
+          _revoked = true;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('房間碼已撤銷')),
+        );
+      }
+    } on Object {
+      if (mounted && _alive) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('撤銷房間碼失敗，請稍後再試')),
+        );
+      }
+    } finally {
+      if (mounted && _alive) setState(() => _revoking = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading && _code == null) {
@@ -770,32 +871,102 @@ class _JoinCodeBannerState extends State<_JoinCodeBanner> {
         ),
       );
     }
-    if (_code == null) return const SizedBox.shrink();
-    return Padding(
-      key: const Key('join-code-banner'),
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: InkWell(
-        onTap: () async {
-          await Clipboard.setData(ClipboardData(text: _code!));
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('已複製房間碼')),
-            );
-          }
-        },
+    if (_code == null) {
+      if (!_revoked) return const SizedBox.shrink();
+      return Padding(
+        key: const Key('join-code-revoked-banner'),
+        padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
         child: Row(
           children: [
-            const Icon(Icons.vpn_key, color: AppColors.goldSoft, size: 18),
+            const Icon(Icons.block, color: AppColors.goldSoft, size: 16),
             const SizedBox(width: 8),
-            Expanded(
+            const Expanded(
               child: Text(
-                '房間碼 $_code（撳複製，朋友可入房旁觀）',
-                style: const TextStyle(color: AppColors.goldSoft, fontSize: 13),
+                '房間碼已撤銷（可隨時重設新碼）',
+                style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
               ),
             ),
-            const Icon(Icons.copy, color: AppColors.goldSoft, size: 16),
+            TextButton.icon(
+              key: const Key('regenerate-join-code'),
+              onPressed: _regenerating ? null : _regenerate,
+              icon: const Icon(Icons.refresh,
+                  color: AppColors.goldSoft, size: 16),
+              label: const Text(
+                '重設',
+                style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
+              ),
+            ),
           ],
         ),
+      );
+    }
+    return Padding(
+      key: const Key('join-code-banner'),
+      padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () async {
+                await Clipboard.setData(ClipboardData(text: _code!));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('已複製房間碼')),
+                  );
+                }
+              },
+              child: Row(
+                children: [
+                  const Icon(Icons.vpn_key,
+                      color: AppColors.goldSoft, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '房間碼 $_code（12小時有效，找數後自動失效）',
+                      style: const TextStyle(
+                          color: AppColors.goldSoft, fontSize: 13),
+                    ),
+                  ),
+                  const Icon(Icons.copy, color: AppColors.goldSoft, size: 16),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            key: const Key('regenerate-join-code'),
+            tooltip: '重設房間碼',
+            visualDensity: VisualDensity.compact,
+            onPressed: (_regenerating || _revoking) ? null : _regenerate,
+            icon: _regenerating
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.goldSoft,
+                    ),
+                  )
+                : const Icon(Icons.refresh,
+                    color: AppColors.goldSoft, size: 18),
+          ),
+          IconButton(
+            key: const Key('revoke-join-code'),
+            tooltip: '撤銷房間碼',
+            visualDensity: VisualDensity.compact,
+            onPressed: (_regenerating || _revoking) ? null : _revoke,
+            icon: _revoking
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.goldSoft,
+                    ),
+                  )
+                : const Icon(Icons.block,
+                    color: AppColors.goldSoft, size: 18),
+          ),
+        ],
       ),
     );
   }

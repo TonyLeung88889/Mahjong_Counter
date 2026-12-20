@@ -171,9 +171,9 @@ void main() {
           horses: 1,
         ),
       );
-      // selfDrawEach(1) = 20 + 20 = 40; 3-player table has 2 opponents -> 80
-      expect(r.amountOf('e'), 80);
-      expect(r.amountOf('s'), -80);
+      // 自摸先有馬，出銃唔計馬：每家 20；3 人枱得 2 個對手 -> 40（唔係 3 個對手 60）
+      expect(r.amountOf('e'), 40);
+      expect(r.amountOf('s'), -40);
       expect(r.amountOf('w'), 0);
     });
 

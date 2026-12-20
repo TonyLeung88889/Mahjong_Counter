@@ -82,29 +82,245 @@ extension CorrectionRoutes on Api {
     };
   }
 
-  /// 已找數場：players／transfers／game／swaps／settledAt 有變 → 鎖定。
+  /// 已找數場：players（除咗將原本未連結嘅本機玩家補連／合併去帳號之外）／transfers／
+  /// game（忽略純顯示名改動及已驗證嘅本機合併 key 對應）／swaps／settledAt 有變 → 鎖定。
   bool _settledLedgerChanged(
     Map<String, dynamic> oldPayload,
     SessionUpload parsed,
   ) {
+    final keyMap = _verifiedSettledLinkKeyMap(
+      oldPayload['players'],
+      parsed.payload['players'],
+    );
+    if (keyMap == null) return true;
     Object canon(Object? v) => jsonEncode(v);
-    if (canon(oldPayload['players']) != canon(parsed.payload['players'])) {
+    final oldTransfers = _remapSettledIds(
+      oldPayload['transfers'] ?? const [],
+      keyMap,
+    );
+    if (!_sameSettledTransfers(
+      oldTransfers,
+      parsed.payload['transfers'] ?? const [],
+    )) {
       return true;
     }
-    if (canon(oldPayload['transfers'] ?? const []) !=
-        canon(parsed.payload['transfers'] ?? const [])) {
+    final oldGame = _normalizeGameForLock(
+      _remapSettledIds(oldPayload['game'], keyMap),
+    );
+    if (canon(oldGame) != canon(_normalizeGameForLock(parsed.payload['game']))) {
       return true;
     }
-    if (canon(oldPayload['game']) != canon(parsed.payload['game'])) {
-      return true;
-    }
-    if (canon(oldPayload['swaps'] ?? const []) !=
-        canon(parsed.payload['swaps'] ?? const [])) {
+    final oldSwaps = _remapSettledIds(
+      oldPayload['swaps'] ?? const [],
+      keyMap,
+    );
+    if (canon(oldSwaps) != canon(parsed.payload['swaps'] ?? const [])) {
       return true;
     }
     if (oldPayload['settledAt'] != parsed.settledAt) return true;
     return false;
   }
+
+  /// 比對已找數場嘅 transfers：唔受列表順序影響，並容許舊 1 位小數紀錄升級做 2 位小數
+  /// （例如 66.7 → 66.67），但唔容許任何真實改帳。
+  bool _sameSettledTransfers(Object? oldRaw, Object? newRaw) {
+    if (oldRaw is! List || newRaw is! List) return false;
+    if (oldRaw.length != newRaw.length) return false;
+    Map<String, num>? toMap(List raw) {
+      final out = <String, num>{};
+      for (final item in raw) {
+        if (item is! Map) return null;
+        final from = item['from'];
+        final to = item['to'];
+        final amt = item['amount'];
+        if (from is! String || to is! String || amt is! num) return null;
+        final k = '$from->$to';
+        if (out.containsKey(k)) return null;
+        out[k] = amt;
+      }
+      return out;
+    }
+
+    final oldMap = toMap(oldRaw);
+    final newMap = toMap(newRaw);
+    if (oldMap == null || newMap == null || oldMap.length != newMap.length) {
+      return false;
+    }
+    for (final e in oldMap.entries) {
+      final n = newMap[e.key];
+      if (n == null) return false;
+      final o = e.value;
+      if (o == n) continue;
+      if ((n * 10).round() / 10 == o) continue;
+      return false;
+    }
+    return true;
+  }
+
+  /// 將已驗證嘅舊本機玩家 key 對應套用到已找數舊 payload 以便比對（唔改任何銀碼或鋪數）。
+  Object? _remapSettledIds(Object? v, Map<String, String> keyMap) {
+    if (keyMap.isEmpty) return v;
+    if (v is String) return keyMap[v] ?? v;
+    if (v is List) return [for (final x in v) _remapSettledIds(x, keyMap)];
+    if (v is Map) {
+      return <String, dynamic>{
+        for (final e in v.entries)
+          (keyMap[e.key] ?? e.key as String): _remapSettledIds(e.value, keyMap),
+      };
+    }
+    return v;
+  }
+
+  /// 比較已找數場嘅 game 流水時，只忽略玩家顯示名（players[*].name 及 swaps[*].in/out.name，
+  /// 連結帳號後顯示名可能會跟帳號更新），並將以 playerId 鍵入嘅列表排序
+  /// （hands[*].x、hands[*].w、extras[*].deltas，避免本機玩家合併改 UUID 後排序唔同而誤判改帳）；
+  /// 其餘所有 id、鋪數、番數、規則、換人、額外項目、金額仍然嚴格鎖定。
+  Object? _normalizeGameForLock(Object? raw) {
+    if (raw is! Map) return raw;
+    final copy = Map<String, dynamic>.from(raw);
+    final players = copy['players'];
+    if (players is List) {
+      copy['players'] = [
+        for (final p in players)
+          p is Map ? ({...Map<String, dynamic>.from(p), 'name': ''}) : p,
+      ];
+    }
+    final hands = copy['hands'];
+    if (hands is List) {
+      copy['hands'] = [
+        for (final h in hands)
+          if (h is Map)
+            () {
+              final hm = Map<String, dynamic>.from(h);
+              final w = hm['w'];
+              if (w is List) {
+                hm['w'] = ([for (final x in w) x.toString()]..sort());
+              }
+              final xs = hm['x'];
+              if (xs is List) {
+                final list = [for (final r in xs) r];
+                list.sort((a, b) {
+                  final ka = (a is List && a.isNotEmpty) ? a.first.toString() : '';
+                  final kb = (b is List && b.isNotEmpty) ? b.first.toString() : '';
+                  return ka.compareTo(kb);
+                });
+                hm['x'] = list;
+              }
+              return hm;
+            }()
+          else
+            h,
+      ];
+    }
+    final extras = copy['extras'];
+    if (extras is List) {
+      copy['extras'] = [
+        for (final e in extras)
+          if (e is Map)
+            () {
+              final em = Map<String, dynamic>.from(e);
+              final deltas = em['deltas'];
+              if (deltas is List) {
+                final list = [for (final d in deltas) d];
+                list.sort((a, b) {
+                  final ka = a is Map ? (a['playerId']?.toString() ?? '') : '';
+                  final kb = b is Map ? (b['playerId']?.toString() ?? '') : '';
+                  return ka.compareTo(kb);
+                });
+                em['deltas'] = list;
+              }
+              return em;
+            }()
+          else
+            e,
+      ];
+    }
+    final swaps = copy['swaps'];
+    if (swaps is List) {
+      copy['swaps'] = [
+        for (final w in swaps)
+          if (w is Map)
+            {
+              ...Map<String, dynamic>.from(w),
+              if (w['out'] is Map)
+                'out': {...Map<String, dynamic>.from(w['out'] as Map), 'name': ''},
+              if (w['in'] is Map)
+                'in': {...Map<String, dynamic>.from(w['in'] as Map), 'name': ''},
+            }
+          else
+            w,
+      ];
+    }
+    return copy;
+  }
+
+  /// 比較已找數場嘅 players：容許原本 `userId == null` 嘅本機玩家補連去已註冊帳號
+  /// （包括合併去該好友原有嘅本機 player key），但唔容許改銀碼／統計或頂替已有 userId。
+  /// 驗證通過回傳 `oldKey -> newKey` 對應表（冇改 key 則為空 map）；違規回傳 null。
+  Map<String, String>? _verifiedSettledLinkKeyMap(
+    Object? oldRaw,
+    Object? newRaw,
+  ) {
+    if (oldRaw is! List || newRaw is! List) return null;
+    if (oldRaw.length != newRaw.length) return null;
+    final oldByKey = <String, Map<String, dynamic>>{};
+    for (final item in oldRaw) {
+      if (item is! Map) return null;
+      final m = Map<String, dynamic>.from(item);
+      final k = m['key'];
+      if (k is! String) return null;
+      oldByKey[k] = m;
+    }
+    final unmatchedNew = <Map<String, dynamic>>[];
+    for (final item in newRaw) {
+      if (item is! Map) return null;
+      final n = Map<String, dynamic>.from(item);
+      final k = n['key'];
+      if (k is! String) return null;
+      final o = oldByKey.remove(k);
+      if (o == null) {
+        unmatchedNew.add(n);
+        continue;
+      }
+      if (!_sameSettledPlayerStats(o, n)) return null;
+      final oldUid = o['userId'];
+      final newUid = n['userId'];
+      if (oldUid != newUid) {
+        // 只容許由 null 補連去新帳號；已連結嘅帳號唔准改或拆。
+        if (oldUid != null || newUid == null) return null;
+      }
+    }
+    if (oldByKey.isEmpty && unmatchedNew.isEmpty) return const {};
+    if (oldByKey.length != unmatchedNew.length) return null;
+    // 容許兩種合法 key 轉換（銀碼／統計必須完全一致）：
+    // 1. 原本 userId == null 嘅本機玩家合併到一個帶新 userId 嘅好友 key；
+    // 2. 同一個已驗證 userId 喺重登／換機 hydrate 後本地 key 改變。
+    final keyMap = <String, String>{};
+    final remainingOld = oldByKey.values.toList();
+    for (final n in unmatchedNew) {
+      final newKey = n['key'] as String;
+      final newUid = n['userId'];
+      if (newUid == null) return null;
+      final idx = remainingOld.indexWhere(
+        (o) =>
+            (o['userId'] == null || o['userId'] == newUid) &&
+            _sameSettledPlayerStats(o, n),
+      );
+      if (idx < 0) return null;
+      final o = remainingOld.removeAt(idx);
+      keyMap[o['key'] as String] = newKey;
+    }
+    return remainingOld.isEmpty ? keyMap : null;
+  }
+
+  bool _sameSettledPlayerStats(
+    Map<String, dynamic> o,
+    Map<String, dynamic> n,
+  ) =>
+      o['net'] == n['net'] &&
+      (o['hu'] ?? 0) == (n['hu'] ?? 0) &&
+      (o['zimo'] ?? 0) == (n['zimo'] ?? 0) &&
+      (o['chong'] ?? 0) == (n['chong'] ?? 0);
 
   /// 提案 players 按 key 合併現有欄（保留 userId／hu 等，除非提案有覆寫）。
   List<Map<String, dynamic>> _mergeProposedPlayers(

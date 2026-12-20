@@ -53,6 +53,10 @@ class _WebAuthGateState extends State<WebAuthGate> {
   }
 
   void _changed() {
+    if (!api.webSignedIn) {
+      _readyFor = null;
+      _preparing = null;
+    }
     if (mounted) setState(() {});
   }
 
@@ -76,7 +80,15 @@ class _WebAuthGateState extends State<WebAuthGate> {
   }
 
   Future<void> _logout() async {
+    _readyFor = null;
+    _preparing = null;
     try {
+      await widget.repo.wipeAll();
+      final p = await SharedPreferences.getInstance();
+      await p.remove(WebAuthGate.ownerKey);
+    } catch (_) {}
+    try {
+      await api.setRemembered(false);
       await api.logout();
     } catch (_) {}
   }

@@ -29,6 +29,7 @@ class FirebasePushMessaging implements PushMessaging {
       await Firebase.initializeApp().timeout(const Duration(seconds: 6));
       final fcm = FirebaseMessaging.instance;
       _fcm = fcm;
+      // ignore: deprecated_member_use
       _tokenSub = fcm.onTokenRefresh.listen(_tokenRefresh.add);
       _msgSub = FirebaseMessaging.onMessage.listen((m) {
         if (m.data.isNotEmpty) _foreground.add(m.data);
@@ -49,6 +50,7 @@ class FirebasePushMessaging implements PushMessaging {
     final fcm = await _ensure();
     if (fcm == null) return null;
     try {
+      // ignore: deprecated_member_use
       return await fcm.getToken().timeout(const Duration(seconds: 8));
     } catch (_) {
       return null;

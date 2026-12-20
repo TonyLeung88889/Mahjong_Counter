@@ -6,6 +6,7 @@ import 'package:scoring/scoring.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../roster/candidates.dart';
 import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
 import 'app_database.dart';
@@ -399,8 +400,27 @@ LIMIT 1
     }
   }
 
-  Future<void> linkAccount(String playerId, String? accountId) async {
+  Future<void> linkAccount(
+    String playerId,
+    String? accountId, {
+    bool markSessionsPending = true,
+    bool mergeExisting = true,
+    String? displayName,
+  }) async {
+    final prev = await accountOf(playerId);
     if (accountId != null) {
+      final existing = await playerForAccount(accountId);
+      if (mergeExisting && existing != null && existing != playerId) {
+        if (!await _playersShareAnySession(playerId, existing)) {
+          await _mergePlayerInto(
+            fromId: playerId,
+            intoId: existing,
+            markSessionsPending: markSessionsPending,
+            displayName: displayName,
+          );
+          return;
+        }
+      }
       // 一個帳號只連一個本機玩家。
       await db.update(
         'players',
@@ -415,6 +435,445 @@ LIMIT 1
       where: 'id = ?',
       whereArgs: [playerId],
     );
+    // 剛將本機玩家連結到帳號：將佢有份嘅舊牌局同自己擁有嘅圈子標為待同步，
+    // 等伺服器補齊 userId，對方帳號就會收到未註冊前嘅紀錄。
+    if (markSessionsPending && accountId != null && prev != accountId) {
+      final sessionRows = await db.rawQuery(
+        'SELECT DISTINCT session_id FROM ('
+        'SELECT session_id FROM seats WHERE player_id = ?1 '
+        'UNION SELECT session_id FROM seat_swaps WHERE in_id = ?1 OR out_id = ?1'
+        ')',
+        [playerId],
+      );
+      for (final r in sessionRows) {
+        await _markPending(r['session_id'] as String);
+      }
+      final groupRows = await db.rawQuery(
+        'SELECT m.group_id FROM group_members m '
+        'INNER JOIN groups g ON g.id = m.group_id '
+        'WHERE m.player_id = ? AND IFNULL(g.i_am_owner, 1) = 1',
+        [playerId],
+      );
+      for (final r in groupRows) {
+        await _touchGroup(r['group_id'] as String);
+      }
+    }
+  }
+
+  Future<bool> _playersShareAnySession(String a, String b) async {
+    final rows = await db.rawQuery(
+      'SELECT session_id FROM ('
+      'SELECT session_id FROM seats WHERE player_id = ?1 '
+      'UNION SELECT session_id FROM seat_swaps WHERE in_id = ?1 OR out_id = ?1'
+      ') INTERSECT '
+      'SELECT session_id FROM ('
+      'SELECT session_id FROM seats WHERE player_id = ?2 '
+      'UNION SELECT session_id FROM seat_swaps WHERE in_id = ?2 OR out_id = ?2'
+      ') LIMIT 1',
+      [a, b],
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// 將未連結本機玩家 [fromId] 嘅所有牌局、對帳、圈子紀錄合併去已連結玩家 [intoId]，
+  /// 避免同一個好友出現兩個同名本機玩家、對帳重複行同戰績漏計。
+  Future<void> _mergePlayerInto({
+    required String fromId,
+    required String intoId,
+    required bool markSessionsPending,
+    String? displayName,
+  }) async {
+    if (fromId == intoId) return;
+    final affectedSessions = [
+      for (final r in await db.rawQuery(
+        'SELECT DISTINCT session_id FROM ('
+        'SELECT session_id FROM seats WHERE player_id = ?1 '
+        'UNION SELECT session_id FROM seat_swaps WHERE in_id = ?1 OR out_id = ?1'
+        ')',
+        [fromId],
+      ))
+        r['session_id'] as String,
+    ];
+    final affectedOwnedGroups = [
+      for (final r in await db.rawQuery(
+        'SELECT m.group_id FROM group_members m '
+        'INNER JOIN groups g ON g.id = m.group_id '
+        'WHERE m.player_id = ? AND IFNULL(g.i_am_owner, 1) = 1',
+        [fromId],
+      ))
+        r['group_id'] as String,
+    ];
+
+    await db.transaction((txn) async {
+      await txn.update(
+        'seats',
+        {'player_id': intoId},
+        where: 'player_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'seat_swaps',
+        {'in_id': intoId},
+        where: 'in_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'seat_swaps',
+        {'out_id': intoId},
+        where: 'out_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'hands',
+        {'discarder_id': intoId},
+        where: 'discarder_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'hands',
+        {'bao_player_id': intoId},
+        where: 'bao_player_id = ?',
+        whereArgs: [fromId],
+      );
+      final handRows = await txn.query(
+        'hands',
+        columns: ['id', 'winner_ids'],
+        where: 'winner_ids LIKE ?',
+        whereArgs: ['%$fromId%'],
+      );
+      for (final h in handRows) {
+        try {
+          final list = (jsonDecode(h['winner_ids'] as String) as List)
+              .map((e) => e == fromId ? intoId : e.toString())
+              .toList();
+          await txn.update(
+            'hands',
+            {'winner_ids': jsonEncode(list)},
+            where: 'id = ?',
+            whereArgs: [h['id']],
+          );
+        } catch (_) {}
+      }
+      final deltaRows = await txn.query(
+        'hand_deltas',
+        where: 'player_id = ?',
+        whereArgs: [fromId],
+      );
+      for (final d in deltaRows) {
+        final hid = d['hand_id'] as int;
+        final existingDelta = await txn.query(
+          'hand_deltas',
+          where: 'hand_id = ? AND player_id = ?',
+          whereArgs: [hid, intoId],
+        );
+        if (existingDelta.isEmpty) {
+          await txn.update(
+            'hand_deltas',
+            {'player_id': intoId},
+            where: 'hand_id = ? AND player_id = ?',
+            whereArgs: [hid, fromId],
+          );
+        } else {
+          final e = existingDelta.first;
+          await txn.update(
+            'hand_deltas',
+            {
+              'amount': (e['amount'] as int) + (d['amount'] as int),
+              'hu': (e['hu'] as int) + (d['hu'] as int),
+              'chong': (e['chong'] as int) + (d['chong'] as int),
+              'zimo': (e['zimo'] as int) + (d['zimo'] as int),
+            },
+            where: 'hand_id = ? AND player_id = ?',
+            whereArgs: [hid, intoId],
+          );
+          await txn.delete(
+            'hand_deltas',
+            where: 'hand_id = ? AND player_id = ?',
+            whereArgs: [hid, fromId],
+          );
+        }
+      }
+      await txn.update(
+        'extra_events',
+        {'actor_id': intoId},
+        where: 'actor_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'extra_events',
+        {'from_id': intoId},
+        where: 'from_id = ?',
+        whereArgs: [fromId],
+      );
+      final extraRows = await txn.query(
+        'extra_events',
+        columns: ['id', 'deltas_json'],
+        where: 'deltas_json LIKE ?',
+        whereArgs: ['%$fromId%'],
+      );
+      for (final r in extraRows) {
+        try {
+          final list = (jsonDecode(r['deltas_json'] as String) as List)
+              .map((item) {
+                if (item is Map && item['playerId'] == fromId) {
+                  return {...Map<String, dynamic>.from(item), 'playerId': intoId};
+                }
+                return item;
+              })
+              .toList();
+          await txn.update(
+            'extra_events',
+            {'deltas_json': jsonEncode(list)},
+            where: 'id = ?',
+            whereArgs: [r['id']],
+          );
+        } catch (_) {}
+      }
+      await txn.update(
+        'transfers',
+        {'from_id': intoId},
+        where: 'from_id = ?',
+        whereArgs: [fromId],
+      );
+      await txn.update(
+        'transfers',
+        {'to_id': intoId},
+        where: 'to_id = ?',
+        whereArgs: [fromId],
+      );
+      final gmRows = await txn.query(
+        'group_members',
+        columns: ['group_id'],
+        where: 'player_id = ?',
+        whereArgs: [fromId],
+      );
+      for (final gm in gmRows) {
+        await txn.insert(
+          'group_members',
+          {'group_id': gm['group_id'], 'player_id': intoId},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await txn.delete(
+        'group_members',
+        where: 'player_id = ?',
+        whereArgs: [fromId],
+      );
+      final dayRows = await txn.query(
+        'day_sessions',
+        columns: ['id', 'players_json'],
+        where: 'players_json LIKE ?',
+        whereArgs: ['%$fromId%'],
+      );
+      for (final dr in dayRows) {
+        try {
+          final decoded = jsonDecode(dr['players_json'] as String);
+          if (decoded is List) {
+            final seen = <String>{};
+            final next = <Object?>[];
+            for (final item in decoded) {
+              if (item is Map && item['id'] == fromId) {
+                if (seen.add(intoId)) {
+                  next.add({...Map<String, dynamic>.from(item), 'id': intoId});
+                }
+              } else if (item is Map && item['id'] is String) {
+                if (seen.add(item['id'] as String)) next.add(item);
+              } else {
+                next.add(item);
+              }
+            }
+            await txn.update(
+              'day_sessions',
+              {'players_json': jsonEncode(next)},
+              where: 'id = ?',
+              whereArgs: [dr['id']],
+            );
+          }
+        } catch (_) {}
+      }
+      await txn.update(
+        'poker_action_outbox',
+        {'player_id': intoId},
+        where: 'player_id = ?',
+        whereArgs: [fromId],
+      );
+
+      // 合併 pair_balances
+      final pbRows = await txn.query(
+        'pair_balances',
+        where: 'player_a = ? OR player_b = ?',
+        whereArgs: [fromId, fromId],
+      );
+      for (final r in pbRows) {
+        final a = r['player_a'] as String;
+        final b = r['player_b'] as String;
+        final gid = r['group_id'] as String;
+        await txn.delete(
+          'pair_balances',
+          where: 'player_a = ? AND player_b = ? AND group_id = ?',
+          whereArgs: [a, b, gid],
+        );
+        final other = a == fromId ? b : a;
+        if (other == intoId) continue;
+        final netStored = (r['net_amount'] as num).toDouble();
+        final netFromInto = a == fromId ? netStored : -netStored;
+        final na = intoId.compareTo(other) < 0 ? intoId : other;
+        final nb = intoId.compareTo(other) < 0 ? other : intoId;
+        final signed = na == intoId ? netFromInto : -netFromInto;
+        final existingPb = await txn.query(
+          'pair_balances',
+          where: 'player_a = ? AND player_b = ? AND group_id = ?',
+          whereArgs: [na, nb, gid],
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (existingPb.isEmpty) {
+          await txn.insert('pair_balances', {
+            'player_a': na,
+            'player_b': nb,
+            'group_id': gid,
+            'net_amount': signed,
+            'games_count': r['games_count'],
+            'hu_count': r['hu_count'],
+            'chong_count': r['chong_count'],
+            'zimo_count': r['zimo_count'],
+            'updated_at': now,
+          });
+        } else {
+          final e = existingPb.first;
+          await txn.update(
+            'pair_balances',
+            {
+              'net_amount': (e['net_amount'] as num).toDouble() + signed,
+              'games_count':
+                  (e['games_count'] as int) + (r['games_count'] as int),
+              'hu_count': (e['hu_count'] as int) + (r['hu_count'] as int),
+              'chong_count':
+                  (e['chong_count'] as int) + (r['chong_count'] as int),
+              'zimo_count': (e['zimo_count'] as int) + (r['zimo_count'] as int),
+              'updated_at': now,
+            },
+            where: 'player_a = ? AND player_b = ? AND group_id = ?',
+            whereArgs: [na, nb, gid],
+          );
+        }
+      }
+
+      // 合併 pair_game_balances
+      final pgbRows = await txn.query(
+        'pair_game_balances',
+        where: 'player_a = ? OR player_b = ?',
+        whereArgs: [fromId, fromId],
+      );
+      for (final r in pgbRows) {
+        final a = r['player_a'] as String;
+        final b = r['player_b'] as String;
+        final gid = r['group_id'] as String;
+        final gtype = r['game_type'] as String;
+        await txn.delete(
+          'pair_game_balances',
+          where:
+              'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+          whereArgs: [a, b, gid, gtype],
+        );
+        final other = a == fromId ? b : a;
+        if (other == intoId) continue;
+        final netStored = (r['net_amount'] as num).toDouble();
+        final netFromInto = a == fromId ? netStored : -netStored;
+        final na = intoId.compareTo(other) <= 0 ? intoId : other;
+        final nb = intoId.compareTo(other) <= 0 ? other : intoId;
+        final signed = na == intoId ? netFromInto : -netFromInto;
+        final existingPgb = await txn.query(
+          'pair_game_balances',
+          where:
+              'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+          whereArgs: [na, nb, gid, gtype],
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (existingPgb.isEmpty) {
+          await txn.insert('pair_game_balances', {
+            'player_a': na,
+            'player_b': nb,
+            'group_id': gid,
+            'game_type': gtype,
+            'net_amount': signed,
+            'games_count': r['games_count'],
+            'updated_at': now,
+          });
+        } else {
+          final e = existingPgb.first;
+          await txn.update(
+            'pair_game_balances',
+            {
+              'net_amount': (e['net_amount'] as num).toDouble() + signed,
+              'games_count':
+                  (e['games_count'] as int) + (r['games_count'] as int),
+              'updated_at': now,
+            },
+            where:
+                'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+            whereArgs: [na, nb, gid, gtype],
+          );
+        }
+      }
+
+      // 保留頭像（如果 intoId 未有頭像）並刪除多餘嘅 fromId 玩家列
+      final fromP = await txn.query(
+        'players',
+        columns: ['avatar'],
+        where: 'id = ?',
+        whereArgs: [fromId],
+      );
+      final intoP = await txn.query(
+        'players',
+        columns: ['avatar'],
+        where: 'id = ?',
+        whereArgs: [intoId],
+      );
+      if (fromP.isNotEmpty &&
+          intoP.isNotEmpty &&
+          intoP.first['avatar'] == null &&
+          fromP.first['avatar'] != null) {
+        await txn.update(
+          'players',
+          {'avatar': fromP.first['avatar']},
+          where: 'id = ?',
+          whereArgs: [intoId],
+        );
+      }
+      final trimmedName = displayName?.trim();
+      if (trimmedName != null && trimmedName.isNotEmpty) {
+        await txn.update(
+          'players',
+          {'name': trimmedName},
+          where: 'id = ?',
+          whereArgs: [intoId],
+        );
+      }
+      await txn.delete('players', where: 'id = ?', whereArgs: [fromId]);
+      final meKv = await txn.query(
+        'kv',
+        where: 'key = ? AND value = ?',
+        whereArgs: ['me_player_id', fromId],
+      );
+      if (meKv.isNotEmpty) {
+        await txn.update(
+          'kv',
+          {'value': intoId},
+          where: 'key = ?',
+          whereArgs: ['me_player_id'],
+        );
+      }
+    });
+
+    if (markSessionsPending) {
+      for (final sid in affectedSessions) {
+        await _markPending(sid);
+      }
+      for (final gid in affectedOwnedGroups) {
+        await _touchGroup(gid);
+      }
+    }
+    notifyChanged();
   }
 
   Future<String?> accountOf(String playerId) async {
@@ -1194,7 +1653,9 @@ ORDER BY p.name
   }) async {
     for (final p in players) {
       await upsertPlayer(p);
-      if (groupId != null) await addMember(groupId, p.id);
+      if (groupId != null && !isAutoPlaceholderPlayerName(p.name)) {
+        await addMember(groupId, p.id);
+      }
     }
     final session = GameSession(
       id: newId(),
@@ -1262,17 +1723,33 @@ ORDER BY p.name
     final live = raw['live'] == true && settledAt == null;
     final players =
         (raw['players'] as List? ?? const []).cast<Map<String, dynamic>>();
+    final byAccount = {
+      for (final e in (await accountLinks()).entries) e.value: e.key,
+    };
+    final keys =
+        {for (final pl in players) pl['key'] as String?}.whereType<String>();
+    final idMap = <String, String>{};
     for (final pl in players) {
       final key = pl['key'] as String?;
       final name = (pl['name'] as String?) ?? '玩家';
       if (key == null) continue;
+      final uid = pl['userId'] as String?;
+      final existingLocal = uid == null ? null : byAccount[uid];
+      final targetId = (existingLocal != null &&
+              existingLocal != key &&
+              !keys.contains(existingLocal))
+          ? existingLocal
+          : key;
+      idMap[key] = targetId;
       await db.insert(
         'players',
-        {'id': key, 'name': name, 'created_at': now},
+        {'id': targetId, 'name': name, 'created_at': now},
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
-      final uid = pl['userId'] as String?;
-      if (uid != null) await linkAccount(key, uid);
+      if (uid != null && existingLocal != targetId) {
+        await linkAccount(targetId, uid, markSessionsPending: false);
+        byAccount[uid] = targetId;
+      }
     }
     await db.insert('sessions', {
       'id': id,
@@ -1291,7 +1768,7 @@ ORDER BY p.name
       if (key == null) continue;
       await db.insert('seats', {
         'session_id': id,
-        'player_id': key,
+        'player_id': idMap[key] ?? key,
         'seat_index': i,
       });
       i++;
@@ -1674,6 +2151,7 @@ WHERE w.session_id = ?
       where: 'id = ?',
       whereArgs: [session.id],
     );
+    await saveJoinCode(session.id, null);
     await _markPending(session.id);
     session
       ..status = SessionStatus.settled

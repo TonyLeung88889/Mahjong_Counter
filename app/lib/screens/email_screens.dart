@@ -144,6 +144,7 @@ class _EmailCodeScreenState extends State<EmailCodeScreen> {
                   autofocus: true,
                   decoration: const InputDecoration(
                     labelText: '驗證碼',
+                    helperText: '6 位數字驗證碼（10 分鐘內有效）',
                     counterText: '',
                   ),
                   onSubmitted: (_) => _verify(),
@@ -365,8 +366,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             keyboardType: TextInputType.number,
             maxLength: emailCodeLength,
             autofocus: true,
-            decoration:
-                const InputDecoration(labelText: '驗證碼', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: '驗證碼',
+              helperText: '6 位數字驗證碼（10 分鐘內有效）',
+              counterText: '',
+            ),
             onSubmitted: (_) => _checkCode(),
           ),
         ],

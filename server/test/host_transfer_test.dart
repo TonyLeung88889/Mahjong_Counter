@@ -143,11 +143,10 @@ void main() {
       final one = await call('GET', '/sessions/G1', token: host.$1);
       expect(one.statusCode, 200, reason: '枱主一定係成員');
       expect(await liveSeatCount('G1', host.$2), 1);
-      // 枱主喺 G1，再開第二場（坐落枱）就撞
+      // 容許枱主同時開第二場進行中牌局
       final second = await call('PUT', '/sessions/G2',
           body: upload([host.$2], live: true), token: host.$1);
-      expect(second.statusCode, 409);
-      expect((await json(second))['code'], 'IN_LIVE_GAME');
+      expect(second.statusCode, 200);
     });
 
     test('轉讓：驗證、轉咗之後新枱主改到、舊枱主唔得、有紀錄', () async {
@@ -248,7 +247,7 @@ void main() {
       expect(await liveSeatCount('G1', host.$2), 1, reason: 'host 仲坐喺枱');
     });
 
-    test('新枱主喺另一場進行中：唔轉得（IN_LIVE_GAME）', () async {
+    test('新枱主喺另一場進行中：放寬限制後照轉得', () async {
       final host = await register('host');
       final amy = await register('amy');
       await befriend(host, 'amy', amy);
@@ -257,7 +256,6 @@ void main() {
           {'afterHand': 0, 'seat': 1, 'out': 'p1', 'in': 'p2'},
         ];
       await call('PUT', '/sessions/G1', body: withSwap, token: host.$1);
-      // amy 換咗出嚟，去咗自己開第二場
       expect(
           (await call('PUT', '/sessions/G2',
                   body: upload([amy.$2], live: true), token: amy.$1))
@@ -265,11 +263,10 @@ void main() {
           200);
       final r = await call('POST', '/sessions/G1/host',
           body: {'userId': amy.$2}, token: host.$1);
-      expect(r.statusCode, 409);
-      expect((await json(r))['code'], 'IN_LIVE_GAME');
+      expect(r.statusCode, 200);
       final owner =
           db.select('SELECT owner_id FROM game_sessions WHERE id = ?', ['G1']);
-      expect(owner.first['owner_id'], host.$2, reason: '冇轉到');
+      expect(owner.first['owner_id'], amy.$2);
     });
 
     test('完咗場唔轉得', () async {

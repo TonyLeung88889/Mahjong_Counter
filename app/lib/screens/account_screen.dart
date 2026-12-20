@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/social_sign_in.dart';
 import '../billing/entitlement_service.dart';
@@ -19,6 +21,7 @@ import 'linked_accounts_card.dart';
 import 'login_screen.dart';
 import '../push/push_scope.dart';
 import 'paywall_screen.dart';
+import 'web_gate.dart';
 import '../widgets/busy_button.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -274,6 +277,13 @@ class _AccountScreenState extends State<AccountScreen> {
               key: const Key('logout'),
               kind: BusyKind.text,
               onPressed: () async {
+                await PremiumScope.maybeOf(context)?.clear();
+                if (kIsWeb) {
+                  await widget.repo.wipeAll();
+                  final p = await SharedPreferences.getInstance();
+                  await p.remove(WebAuthGate.ownerKey);
+                  await widget.api.setRemembered(false);
+                }
                 await widget.api.logout();
                 if (context.mounted) Navigator.pop(context);
               },

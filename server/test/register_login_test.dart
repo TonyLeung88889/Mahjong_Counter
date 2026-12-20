@@ -382,9 +382,9 @@ void main() {
       expect((await jsonOf(deleted))['code'], 'BAD_CREDENTIALS');
     });
 
-    test('連續錯 5 次觸發 429 RATE_LIMITED，等待後登入成功並清零', () async {
+    test('連續錯 3 次觸發 429 RATE_LIMITED，等待後登入成功並清零', () async {
       await createVerifiedUser();
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 3; i++) {
         final r = await call('POST', '/login', body: {
           'identifier': 'ming',
           'password': 'wrong',

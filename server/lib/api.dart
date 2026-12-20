@@ -218,6 +218,7 @@ class Api {
       ..get('/me/groups/<id>/icon', online(_getGroupIcon))
       ..get('/me/groups/<id>/messages', online(_listGroupMessages))
       ..post('/me/groups/<id>/messages', online(_postGroupMessage))
+      ..delete('/me/groups/<id>/messages/<msgId>', online(_deleteGroupMessage))
       ..get('/me/groups/<id>/presets', online(_listGroupPresets))
       ..put('/me/groups/<id>/presets/<presetId>', online(_putGroupPreset))
       ..delete('/me/groups/<id>/presets/<presetId>', online(_deleteGroupPreset))
@@ -238,6 +239,8 @@ class Api {
       ..post('/sessions/<id>/corrections/<cid>/cancel', online(_cancelCorrection))
       ..get('/sessions/<id>/audit', online(_listSessionAudit))
       ..post('/sessions/join', online(_joinByCode))
+      ..post('/sessions/<id>/room-code/regenerate', online(_regenerateJoinCode))
+      ..delete('/sessions/<id>/room-code', online(_revokeJoinCode))
       ..get('/me/sessions', online(_mySessions))
       ..get('/me/live-sessions', online(_myLiveSessions))
       ..get('/sessions/<id>', online(_getSession))
@@ -589,8 +592,11 @@ VALUES (?, ?, ?, '', ?, ?)
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
     final q = (request.url.queryParameters['q'] ?? '').trim().toLowerCase();
-    if (q.isEmpty) return _json({'users': []});
+    if (q.length < 3) return _json({'users': []});
     if (q.length > 64) return _json({'error': '搜尋太長'}, status: 400);
+    if (!rateLimiter.hit('search:user:$id', limits.userSearchesPerUser)) {
+      return _rateLimited();
+    }
     final blocked = _blockedEither(id);
     final exact = db.select(
         'SELECT * FROM users WHERE username = ? AND deleted_at IS NULL', [q]);
@@ -1206,16 +1212,15 @@ VALUES (?, ?, 'accepted', ?)
     final seated = {...parsed.seatedUserIds, id};
     String? joinCode;
     if (parsed.isLive) {
-      final prev = existing.isEmpty
-          ? null
-          : db.select(
-              'SELECT join_code FROM game_sessions WHERE id = ?',
-              [sessionId],
-            );
-      joinCode = prev == null || prev.isEmpty
-          ? null
-          : prev.first['join_code'] as String?;
-      joinCode ??= _allocateJoinCode(db);
+      if (existing.isEmpty) {
+        joinCode = _allocateJoinCode(db);
+      } else {
+        final prev = db.select(
+          'SELECT join_code FROM game_sessions WHERE id = ?',
+          [sessionId],
+        );
+        joinCode = prev.isEmpty ? null : prev.first['join_code'] as String?;
+      }
     }
     db.execute('BEGIN IMMEDIATE');
     try {
@@ -1294,6 +1299,9 @@ VALUES (?, ?, 'accepted', ?)
   Future<Response> _joinByCode(Request request) async {
     final id = _userId(request);
     if (id == null) return _json({'error': '未登入'}, status: 401);
+    if (!rateLimiter.hit('join:ip:${_clientIp(request)}', limits.joinCodesPerIp)) {
+      return _rateLimited();
+    }
     final (body, bodyErr) = await _readJsonBody(request);
     if (bodyErr != null) return bodyErr;
     final code = (body!['code'] as String?)?.trim().toUpperCase() ?? '';
@@ -1347,6 +1355,61 @@ VALUES (?, ?, 'accepted', ?)
       'ownerName': r['owner_name'],
       'live': true,
     });
+  }
+
+  /// POST /sessions/<id>/room-code/regenerate：枱主重新產生進行中牌局房間碼（舊碼即時作廢）。
+  Future<Response> _regenerateJoinCode(Request request, String sessionId) async {
+    final id = _userId(request);
+    if (id == null) return _json({'error': '未登入'}, status: 401);
+    if (!_idPattern.hasMatch(sessionId)) {
+      return _json({'error': '牌局 id 無效'}, status: 400);
+    }
+    final rows = db.select(
+      'SELECT owner_id, settled_at, payload FROM game_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (rows.isEmpty) return _json({'error': '搵唔到'}, status: 404);
+    final r = rows.first;
+    if (r['owner_id'] != id) {
+      return _json({'error': '只有枱主可以重設房間碼', 'code': 'NOT_HOST'}, status: 403);
+    }
+    final payload = jsonDecode(r['payload'] as String) as Map<String, dynamic>;
+    if (r['settled_at'] != null || payload['live'] != true) {
+      return _json({'error': '呢場已經完咗', 'code': 'NOT_LIVE'}, status: 409);
+    }
+    final newCode = _allocateJoinCode(db);
+    db.execute(
+      'UPDATE game_sessions SET join_code = ?, updated_at = ? WHERE id = ?',
+      [newCode, _clock().millisecondsSinceEpoch, sessionId],
+    );
+    return _json({'ok': true, 'id': sessionId, 'joinCode': newCode});
+  }
+
+  /// DELETE /sessions/<id>/room-code：枱主撤銷進行中牌局房間碼（即時作廢，之後可重新產生）。
+  Future<Response> _revokeJoinCode(Request request, String sessionId) async {
+    final id = _userId(request);
+    if (id == null) return _json({'error': '未登入'}, status: 401);
+    if (!_idPattern.hasMatch(sessionId)) {
+      return _json({'error': '牌局 id 無效'}, status: 400);
+    }
+    final rows = db.select(
+      'SELECT owner_id, settled_at, payload FROM game_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (rows.isEmpty) return _json({'error': '搵唔到'}, status: 404);
+    final r = rows.first;
+    if (r['owner_id'] != id) {
+      return _json({'error': '只有枱主可以撤銷房間碼', 'code': 'NOT_HOST'}, status: 403);
+    }
+    final payload = jsonDecode(r['payload'] as String) as Map<String, dynamic>;
+    if (r['settled_at'] != null || payload['live'] != true) {
+      return _json({'error': '呢場已經完咗', 'code': 'NOT_LIVE'}, status: 409);
+    }
+    db.execute(
+      'UPDATE game_sessions SET join_code = NULL, updated_at = ? WHERE id = ?',
+      [_clock().millisecondsSinceEpoch, sessionId],
+    );
+    return _json({'ok': true, 'id': sessionId, 'joinCode': null});
   }
 
   /// POST /sessions/<id>/host {userId}：枱主將「枱主」轉俾呢場另一個有連結
@@ -2418,11 +2481,11 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
         from == to) {
       return SessionUpload.error('轉帳玩家唔啱');
     }
-    // 1.0.9：對帳用一場淨額比例分拆，金額可以有 1 位小數（JSON 會係 double）。
+    // 對帳用一場淨額比例分拆，金額可以有 2 位小數（JSON 會係 double）。
     if (amount is! num || amount <= 0) {
       return SessionUpload.error('轉帳金額要大過 0');
     }
-    final rounded = (amount * 10).round() / 10;
+    final rounded = (amount * 100).round() / 100;
     if (rounded <= 0) {
       return SessionUpload.error('轉帳金額要大過 0');
     }

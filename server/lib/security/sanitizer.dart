@@ -14,6 +14,7 @@ final RegExp _controlAndBidi = RegExp(
 
 /// API 預設安全回應標頭。
 const Map<String, String> apiSecurityHeaders = {
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',

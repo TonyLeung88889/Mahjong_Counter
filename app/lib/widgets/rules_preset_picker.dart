@@ -55,7 +55,6 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
   var chong = initial?.chongMode ?? ChongMode.full;
   var minFaan = initial?.minFaan ?? 0;
   var falseHuBao = initial?.falseHuBao ?? false;
-  var jackpotEnabled = initial?.jackpotEnabled ?? false;
   var paoma = initial != null && initial.isPaoma
       ? PaomaRules.forStake(initial.paoma.stake, horses: initial.paoma.horses)
       : PaomaRules.defaults;
@@ -99,7 +98,6 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
             chong = r.chongMode;
             minFaan = r.minFaan;
             falseHuBao = r.falseHuBao;
-            jackpotEnabled = r.jackpotEnabled;
             capFaan = r.capFaan;
             capMoney = r.capMoney;
             moneyCtrl.text = '$capMoney';
@@ -358,13 +356,7 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
                       value: falseHuBao,
                       onChanged: (v) => setLocal(() => falseHuBao = v),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('Jackpot 獎池'),
-                      value: jackpotEnabled,
-                      onChanged: (v) => setLocal(() => jackpotEnabled = v),
-                    ),
+
                   ],
                 ],
               ),
@@ -418,7 +410,7 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
                     zimoRuleVersion: currentZimoRuleVersion,
                     minFaan: minFaan,
                     falseHuBao: falseHuBao,
-                    jackpotEnabled: jackpotEnabled,
+                    jackpotEnabled: false,
                     capFaan: capFaan,
                     capMoney: capMoney < 1 ? 1 : capMoney,
                     capEnabled: false,
