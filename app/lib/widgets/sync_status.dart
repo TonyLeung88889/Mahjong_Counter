@@ -80,6 +80,7 @@ class SyncStatusChip extends StatelessWidget {
                 if (sync.pending == 0 && sync.state == SyncState.idle) {
                   messenger.showSnackBar(
                     const SnackBar(
+                      behavior: SnackBarBehavior.floating,
                       content: Text('已同步完成 ✓'),
                       duration: Duration(seconds: 2),
                     ),
@@ -87,6 +88,8 @@ class SyncStatusChip extends StatelessWidget {
                 } else if (sync.lastError != null) {
                   messenger.showSnackBar(
                     SnackBar(
+                      behavior: SnackBarBehavior.floating,
+                      duration: const Duration(seconds: 4),
                       content: Text(
                         sync.pending > 0
                             ? '未同步 ${sync.pending}：${sync.lastError}'
@@ -101,6 +104,8 @@ class SyncStatusChip extends StatelessWidget {
                 } else if (sync.pending > 0) {
                   messenger.showSnackBar(
                     SnackBar(
+                      behavior: SnackBarBehavior.floating,
+                      duration: const Duration(seconds: 4),
                       content: Text('仍有 ${sync.pending} 項待同步，稍後會自動重試'),
                     ),
                   );

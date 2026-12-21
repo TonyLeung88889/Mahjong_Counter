@@ -54,48 +54,62 @@ class PickerFilterBar extends StatelessWidget {
         ),
         if (groups.isNotEmpty) ...[
           const SizedBox(height: 6),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                ChoiceChip(
-                  label: Text(
-                    '全部',
-                    style: TextStyle(
-                      color:
-                          filterGroupId == null ? Colors.white : AppColors.ink,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  selected: filterGroupId == null,
-                  selectedColor: AppColors.lacquer,
-                  backgroundColor: Colors.white,
-                  checkmarkColor: Colors.white,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => onFilter(null),
-                ),
-                for (final g in groups) ...[
-                  const SizedBox(width: 6),
-                  ChoiceChip(
-                    label: Text(
-                      g.name,
-                      style: TextStyle(
-                        color: filterGroupId == g.id
-                            ? Colors.white
-                            : AppColors.ink,
-                        fontWeight: FontWeight.w700,
+          Builder(
+            builder: (_) {
+              final q = query.text.trim().toLowerCase();
+              final visibleGroups = q.isEmpty
+                  ? groups
+                  : [
+                      for (final g in groups)
+                        if (g.id == filterGroupId ||
+                            g.name.toLowerCase().contains(q))
+                          g,
+                    ];
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    ChoiceChip(
+                      label: Text(
+                        '全部',
+                        style: TextStyle(
+                          color: filterGroupId == null
+                              ? Colors.white
+                              : AppColors.ink,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
+                      selected: filterGroupId == null,
+                      selectedColor: AppColors.lacquer,
+                      backgroundColor: Colors.white,
+                      checkmarkColor: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => onFilter(null),
                     ),
-                    selected: filterGroupId == g.id,
-                    selectedColor: AppColors.lacquer,
-                    backgroundColor: Colors.white,
-                    checkmarkColor: Colors.white,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (v) => onFilter(v ? g.id : null),
-                  ),
-                ],
-              ],
-            ),
+                    for (final g in visibleGroups) ...[
+                      const SizedBox(width: 6),
+                      ChoiceChip(
+                        label: Text(
+                          g.name,
+                          style: TextStyle(
+                            color: filterGroupId == g.id
+                                ? Colors.white
+                                : AppColors.ink,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        selected: filterGroupId == g.id,
+                        selectedColor: AppColors.lacquer,
+                        backgroundColor: Colors.white,
+                        checkmarkColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (v) => onFilter(v ? g.id : null),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
           ),
         ],
       ],

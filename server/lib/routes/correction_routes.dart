@@ -93,7 +93,7 @@ extension CorrectionRoutes on Api {
       parsed.payload['players'],
     );
     if (keyMap == null) return true;
-    Object canon(Object? v) => jsonEncode(v);
+    String canon(Object? v) => jsonEncode(_canonicalizeJson(v));
     final oldTransfers = _remapSettledIds(
       oldPayload['transfers'] ?? const [],
       keyMap,
@@ -104,11 +104,29 @@ extension CorrectionRoutes on Api {
     )) {
       return true;
     }
-    final oldGame = _normalizeGameForLock(
-      _remapSettledIds(oldPayload['game'], keyMap),
-    );
-    if (canon(oldGame) != canon(_normalizeGameForLock(parsed.payload['game']))) {
-      return true;
+    final oldGameRaw = oldPayload['game'];
+    final newGameRaw = parsed.payload['game'];
+    final oldGameRemapped = _remapSettledIds(oldGameRaw, keyMap);
+    if (oldGameRemapped is Map && newGameRaw is Map) {
+      final oldWithoutPoker = Map<String, dynamic>.from(oldGameRemapped)
+        ..remove('poker');
+      final newWithoutPoker = Map<String, dynamic>.from(newGameRaw)
+        ..remove('poker');
+      if (canon(_normalizeGameForLock(oldWithoutPoker)) !=
+          canon(_normalizeGameForLock(newWithoutPoker))) {
+        return true;
+      }
+      final oldPokerRaw = oldGameRaw is Map ? oldGameRaw['poker'] : null;
+      final oldPokerRemapped = oldGameRemapped['poker'];
+      final newPoker = newGameRaw['poker'];
+      final pokerMatches = canon(oldPokerRemapped) == canon(newPoker) ||
+          (keyMap.isNotEmpty && canon(oldPokerRaw) == canon(newPoker));
+      if (!pokerMatches) return true;
+    } else {
+      final oldGame = _normalizeGameForLock(oldGameRemapped);
+      if (canon(oldGame) != canon(_normalizeGameForLock(newGameRaw))) {
+        return true;
+      }
     }
     final oldSwaps = _remapSettledIds(
       oldPayload['swaps'] ?? const [],
@@ -119,6 +137,18 @@ extension CorrectionRoutes on Api {
     }
     if (oldPayload['settledAt'] != parsed.settledAt) return true;
     return false;
+  }
+
+  /// 遞迴排序 Map key，確保 JSON 字串比對唔受鍵值插入順序影響。
+  Object? _canonicalizeJson(Object? v) {
+    if (v is List) return [for (final x in v) _canonicalizeJson(x)];
+    if (v is Map) {
+      final keys = [for (final k in v.keys) k.toString()]..sort();
+      return <String, dynamic>{
+        for (final k in keys) k: _canonicalizeJson(v[k]),
+      };
+    }
+    return v;
   }
 
   /// 比對已找數場嘅 transfers：唔受列表順序影響，並容許舊 1 位小數紀錄升級做 2 位小數
@@ -171,13 +201,14 @@ extension CorrectionRoutes on Api {
     return v;
   }
 
-  /// 比較已找數場嘅 game 流水時，只忽略玩家顯示名（players[*].name 及 swaps[*].in/out.name，
-  /// 連結帳號後顯示名可能會跟帳號更新），並將以 playerId 鍵入嘅列表排序
-  /// （hands[*].x、hands[*].w、extras[*].deltas，避免本機玩家合併改 UUID 後排序唔同而誤判改帳）；
+  /// 比較已找數場嘅 game 流水時，只忽略牌局名稱（title，改名唔屬改帳）同玩家顯示名
+  /// （players[*].name 及 swaps[*].in/out.name，連結帳號後顯示名可能會跟帳號更新），
+  /// 並將以 playerId 鍵入嘅列表排序（hands[*].x、hands[*].w、extras[*].deltas，
+  /// 避免本機玩家合併改 UUID 後排序唔同而誤判改帳）；
   /// 其餘所有 id、鋪數、番數、規則、換人、額外項目、金額仍然嚴格鎖定。
   Object? _normalizeGameForLock(Object? raw) {
     if (raw is! Map) return raw;
-    final copy = Map<String, dynamic>.from(raw);
+    final copy = Map<String, dynamic>.from(raw)..remove('title');
     final players = copy['players'];
     if (players is List) {
       copy['players'] = [

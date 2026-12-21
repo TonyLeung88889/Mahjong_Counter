@@ -1,5 +1,4 @@
 import 'admin/admin_portal_screen.dart';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -12,7 +11,7 @@ import '../roster/candidates.dart';
 import '../stats/csv_export.dart';
 import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
-import '../platform/save_file.dart';
+import '../widgets/csv_export_sheet.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/premium_lock.dart';
@@ -358,37 +357,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               OutlinedButton.icon(
                 key: const Key('export-sessions-csv'),
-                onPressed: () async {
-                  final csv = sessionsToCsv(meId, shown);
-                  await saveDownloadedFile(
-                    '麻雀牌局.csv',
-                    Uint8List.fromList(utf8.encode(csv)),
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已匯出每場 CSV')),
-                    );
-                  }
-                },
+                onPressed: () => exportCsvWithPreview(
+                  context,
+                  filename: '麻雀牌局.csv',
+                  csv: sessionsToCsv(meId, shown),
+                  toastLabel: '已匯出每場 CSV',
+                ),
                 icon: const Icon(Icons.download_outlined, size: 18),
                 label: const Text('匯出每場 CSV'),
               ),
               OutlinedButton.icon(
                 key: const Key('export-monthly-csv'),
-                onPressed: () async {
-                  final csv = periodStatsToCsv(monthlyStats(meId, shown));
-                  await saveDownloadedFile(
-                    '麻雀月報.csv',
-                    Uint8List.fromList(utf8.encode(csv)),
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已匯出每月 CSV')),
-                    );
-                  }
-                },
+                onPressed: () => exportCsvWithPreview(
+                  context,
+                  filename: '麻雀月報.csv',
+                  csv: periodStatsToCsv(monthlyStats(meId, shown)),
+                  toastLabel: '已匯出每月 CSV',
+                ),
                 icon: const Icon(Icons.calendar_month_outlined, size: 18),
                 label: const Text('匯出每月 CSV'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('export-friends-csv-profile'),
+                onPressed: () => exportCsvWithPreview(
+                  context,
+                  filename: '麻雀好友輸贏.csv',
+                  csv: friendBalancesToCsv(friendBalances(meId, shown)),
+                  toastLabel: '已匯出好友 CSV',
+                ),
+                icon: const Icon(Icons.people_outline, size: 18),
+                label: const Text('匯出好友 CSV'),
               ),
             ],
           ),

@@ -38,9 +38,15 @@ Future<String> importHostedGame(
   List<Map<String, dynamic>> players, {
   bool markSynced = false,
   int? settledAtMs,
+  String? groupId,
 }) async {
   final id = rawGame['id'] as String;
-  if (await repo.loadSession(id) != null) return id;
+  if (await repo.loadSession(id) != null) {
+    if (groupId != null && groupId.isNotEmpty) {
+      await repo.backfillSessionGroupId(id, groupId);
+    }
+    return id;
+  }
   final byAccount = {
     for (final e in (await repo.accountLinks()).entries) e.value: e.key,
   };
@@ -67,7 +73,11 @@ Future<String> importHostedGame(
     game.status = SessionStatus.settled;
     game.settledAt ??= DateTime.fromMillisecondsSinceEpoch(settledAtMs);
   }
-  await repo.importSession(game, markSynced: markSynced);
+  await repo.importSession(
+    game,
+    markSynced: markSynced,
+    groupId: groupId,
+  );
   for (final e in links.entries) {
     await repo.linkAccount(
       e.key,

@@ -244,7 +244,7 @@ void main() {
           // 1.0.7：同枱主一樣嘅牌枱，唯讀
           expect(find.byKey(const Key('live-table')), findsOneWidget);
           expect(find.text('主持阿強 記分 · 你只可以睇'), findsOneWidget);
-          expect(find.text('第 ${host.hands.length} 鋪'), findsOneWidget);
+          expect(find.text('已打 ${host.hands.length} 鋪'), findsOneWidget);
           expect(find.byTooltip('刪除牌局'), findsNothing);
           expect(find.byKey(const Key('transfer-host')), findsNothing);
           expect(find.text('食糊'), findsNothing);
@@ -258,7 +258,7 @@ void main() {
           server.session = liveJson(host, v: 2);
           await tester.pump(liveGamePollInterval);
           await settle(tester);
-          expect(find.text('第 ${host.hands.length} 鋪'), findsOneWidget);
+          expect(find.text('已打 ${host.hands.length} 鋪'), findsOneWidget);
 
           // 流水：唯讀（冇還原）
           await tester.tap(find.byTooltip('流水'));

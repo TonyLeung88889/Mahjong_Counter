@@ -5,19 +5,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:scoring/scoring.dart';
 
+import '../data/day_session_repository.dart';
 import '../main.dart';
 import '../poker/poker_pot.dart';
 import '../poker/poker_state.dart';
 import '../state/game_controller.dart';
+import '../billing/entitlement_service.dart';
 import '../theme.dart';
 import '../widgets/format.dart';
+import '../widgets/join_code_banner.dart';
+import '../widgets/rename_session_dialog.dart';
 import '../widgets/ui.dart';
 import '../sync/sync_controller.dart';
 import 'settlement_screen.dart';
 
 class PokerTableScreen extends StatefulWidget {
-  const PokerTableScreen({super.key, this.onExit});
+  const PokerTableScreen({
+    super.key,
+    this.onExit,
+    this.dayId,
+    this.dayRepo,
+    this.dayBench = const [],
+  });
   final VoidCallback? onExit;
+  final String? dayId;
+  final DaySessionRepository? dayRepo;
+  final List<Player> dayBench;
 
   @override
   State<PokerTableScreen> createState() => _PokerTableScreenState();
@@ -104,12 +117,55 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     return Scaffold(
       backgroundColor: AppColors.paper,
       appBar: AppBar(
-        title: Text(game.session.title),
+        title: !game.readOnly
+            ? Tooltip(
+                message: '改局名',
+                child: InkWell(
+                  key: const Key('rename-session'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => showRenameSessionDialog(context, game),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            game.session.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 16,
+                          color: AppColors.ink.withValues(alpha: 0.65),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            : Text(
+                game.session.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           onPressed: widget.onExit ?? () => Navigator.pop(context),
         ),
         actions: [
+          if (hostControls && !settled && (isChips || (st != null && !st.handInProgress)))
+            TextButton.icon(
+              key: const Key('poker-add-player'),
+              onPressed: () => _addPlayer(context, game),
+              style: TextButton.styleFrom(foregroundColor: AppColors.ink),
+              icon: const Icon(Icons.person_add_alt_1, size: 18),
+              label: const Text('加人', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
           if (hostControls && !isChips && game.pokerCanUndo)
             TextButton(
               key: const Key('poker-undo'),
@@ -178,6 +234,16 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                   ),
                   const SizedBox(height: 10),
                 ],
+                if (!game.readOnly &&
+                    !settled &&
+                    game.api?.me != null &&
+                    game.api!.hasServer &&
+                    PremiumScope.unlocked(context))
+                  JoinCodeBanner(
+                    sessionId: game.session.id,
+                    game: game,
+                    dark: false,
+                  ),
                 PaperCard(
                   child: Text(
                     rules.track == PokerMode.chips
@@ -521,6 +587,256 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     );
   }
 
+  Future<void> _addPlayer(BuildContext context, GameController game) async {
+    final rules = game.rules.poker;
+    final seatedIds = {for (final p in game.players) p.id};
+    final seatedNames = {
+      for (final p in game.players) p.name.trim().toLowerCase(),
+    };
+    final allLocal = await game.repo.allPlayers();
+    if (!context.mounted) return;
+    final benchCandidates = <Player>[
+      for (final p in widget.dayBench)
+        if (!seatedIds.contains(p.id) &&
+            !seatedNames.contains(p.name.trim().toLowerCase()))
+          p,
+    ];
+    final benchIds = {for (final p in benchCandidates) p.id};
+    final seenOtherNames = <String>{
+      for (final p in benchCandidates) p.name.trim().toLowerCase(),
+    };
+    final otherCandidates = <Player>[];
+    for (final p in allLocal) {
+      final lower = p.name.trim().toLowerCase();
+      if (lower.isEmpty) continue;
+      if (seatedIds.contains(p.id) ||
+          benchIds.contains(p.id) ||
+          seatedNames.contains(lower)) {
+        continue;
+      }
+      if (!seenOtherNames.add(lower)) continue;
+      otherCandidates.add(p);
+    }
+    final nameCtrl = TextEditingController();
+    final chipsCtrl = TextEditingController(text: '${rules.chipsPerBuyIn}');
+    final moneyCtrl = TextEditingController(text: '${rules.buyInMoney}');
+    Player? pickedExisting;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final clean = sanitizePlayerName(nameCtrl.text);
+          final lower = clean.toLowerCase();
+          final isDup = (clean.isNotEmpty && seatedNames.contains(lower)) ||
+              (pickedExisting != null &&
+                  seatedIds.contains(pickedExisting!.id));
+          final dupMessage = isDup ? '「$clean」已經喺枱上，唔可以重複加入' : null;
+          final canSubmit = clean.isNotEmpty && dupMessage == null;
+          return AlertDialog(
+            title: const Text('實時加入德州玩家'),
+            content: SizedBox(
+              width: 340,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (benchCandidates.isNotEmpty) ...[
+                      const Text(
+                        '全日局候補（點一下即揀）',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final p in benchCandidates)
+                            ChoiceChip(
+                              key: ValueKey('poker-add-bench-${p.id}'),
+                              label: Text(p.name),
+                              selected: pickedExisting?.id == p.id,
+                              onSelected: (_) => setLocal(() {
+                                pickedExisting = p;
+                                nameCtrl.text = p.name;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (otherCandidates.isNotEmpty) ...[
+                      const Text(
+                        '其他已儲存牌友',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final p in otherCandidates.take(12))
+                            ChoiceChip(
+                              label: Text(p.name),
+                              selected: pickedExisting?.id == p.id,
+                              onSelected: (_) => setLocal(() {
+                                pickedExisting = p;
+                                nameCtrl.text = p.name;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    TextField(
+                      key: const Key('poker-add-name'),
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '玩家名稱（可輸入新名字）',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (v) {
+                        setLocal(() {
+                          if (pickedExisting != null &&
+                              pickedExisting!.name != v.trim()) {
+                            pickedExisting = null;
+                          }
+                        });
+                      },
+                    ),
+                    if (dupMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: const Key('poker-add-dup-warning'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x1AB42318),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFB42318)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              size: 16,
+                              color: Color(0xFFB42318),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                dupMessage,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFB42318),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const Key('poker-add-chips'),
+                            controller: chipsCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            decoration: const InputDecoration(
+                              labelText: '初始籌碼',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (v) {
+                              final c = int.tryParse(v.trim());
+                              if (c != null) {
+                                moneyCtrl.text = '${rules.chipsToMoney(c)}';
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            key: const Key('poker-add-money'),
+                            controller: moneyCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            decoration: const InputDecoration(
+                              labelText: '買入金額 \$',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (v) {
+                              final m = int.tryParse(v.trim());
+                              if (m != null) {
+                                chipsCtrl.text = '${rules.moneyToChips(m)}';
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const Key('poker-add-confirm'),
+                onPressed: canSubmit ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('加入牌桌'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final rawName = sanitizePlayerName(nameCtrl.text);
+    final chips = int.tryParse(chipsCtrl.text.trim());
+    final money = int.tryParse(moneyCtrl.text.trim());
+    nameCtrl.dispose();
+    chipsCtrl.dispose();
+    moneyCtrl.dispose();
+    if (ok != true || rawName.isEmpty) return;
+    final player = pickedExisting ?? await game.repo.findOrCreatePlayer(rawName);
+    final added = await game.pokerAddPlayer(
+      player,
+      buyInChips: chips,
+      buyInMoney: money,
+    );
+    if (!context.mounted) return;
+    if (!added) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(game.error ?? '加入玩家失敗')),
+      );
+      return;
+    }
+    if (widget.dayId != null && widget.dayRepo != null) {
+      try {
+        await widget.dayRepo!.addPlayerToDay(widget.dayId!, player);
+      } on ArgumentError {
+        // 已在全日局名單內時略過
+      }
+    }
+    if (!context.mounted) return;
+    SyncScope.read(context)?.kick().ignore();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已即時加入 ${player.name}')),
+    );
+  }
+
   Future<void> _raise(BuildContext context, GameController game) async {
     final minTo = game.pokerMinRaiseTo;
     final st = game.pokerState;
@@ -848,55 +1164,130 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
       BuildContext context, GameController game, String playerId) async {
     final chipsCtrl = TextEditingController();
     final moneyCtrl = TextEditingController();
+    final chipsFocus = FocusNode();
+    final moneyFocus = FocusNode();
     final rules = game.rules.poker;
+    final st = game.pokerState;
+    final curChips = st?.chips[playerId] ?? 0;
+    final curMoney = st?.moneyIn[playerId] ?? 0;
+    var editingMoney = false;
+    var chipsAutoFilled = false;
+    var moneyAutoFilled = false;
+
+    void selectAllIfAuto(TextEditingController c, bool auto) {
+      if (!auto || c.text.isEmpty) return;
+      c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
+    }
+
+    chipsFocus.addListener(() {
+      if (chipsFocus.hasFocus) selectAllIfAuto(chipsCtrl, chipsAutoFilled);
+    });
+    moneyFocus.addListener(() {
+      if (moneyFocus.hasFocus) selectAllIfAuto(moneyCtrl, moneyAutoFilled);
+    });
+
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('再買入'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: chipsCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(labelText: '籌碼'),
-              onChanged: (v) {
-                final c = int.tryParse(v);
-                if (c != null) {
-                  moneyCtrl.text = '${rules.chipsToMoney(c)}';
-                }
-              },
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final parsedChips = int.tryParse(chipsCtrl.text.trim());
+          final parsedMoney = int.tryParse(moneyCtrl.text.trim());
+          final int previewChips;
+          final int previewMoney;
+          if (editingMoney && parsedMoney != null) {
+            previewMoney = parsedMoney;
+            previewChips = rules.moneyToChips(parsedMoney);
+          } else if (parsedChips != null) {
+            previewChips = parsedChips;
+            previewMoney = rules.chipsToMoney(parsedChips);
+          } else if (parsedMoney != null) {
+            previewMoney = parsedMoney;
+            previewChips = rules.moneyToChips(parsedMoney);
+          } else {
+            previewChips = 0;
+            previewMoney = 0;
+          }
+          return AlertDialog(
+            title: const Text('再買入'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  key: const Key('poker-rebuy-chips'),
+                  controller: chipsCtrl,
+                  focusNode: chipsFocus,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(labelText: '籌碼'),
+                  onChanged: (v) {
+                    editingMoney = false;
+                    chipsAutoFilled = false;
+                    final c = int.tryParse(v.trim());
+                    moneyAutoFilled = c != null;
+                    moneyCtrl.text = c == null ? '' : '${rules.chipsToMoney(c)}';
+                    setLocal(() {});
+                  },
+                ),
+                TextField(
+                  key: const Key('poker-rebuy-money'),
+                  controller: moneyCtrl,
+                  focusNode: moneyFocus,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(labelText: '金額 \$'),
+                  onChanged: (v) {
+                    editingMoney = true;
+                    moneyAutoFilled = false;
+                    final m = int.tryParse(v.trim());
+                    chipsAutoFilled = m != null;
+                    chipsCtrl.text = m == null ? '' : '${rules.moneyToChips(m)}';
+                    setLocal(() {});
+                  },
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  previewChips > 0 || previewMoney > 0
+                      ? '本次再買入：+$previewChips 籌碼 / \$$previewMoney\n'
+                          '總買入：${curChips + previewChips} 籌碼 / \$${curMoney + previewMoney}'
+                      : '填籌碼或金額其一（兩邊自動換算，只加一次）',
+                  key: const Key('poker-rebuy-preview'),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0x991C140E),
+                  ),
+                ),
+              ],
             ),
-            TextField(
-              controller: moneyCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(labelText: '金額 \$'),
-              onChanged: (v) {
-                final m = int.tryParse(v);
-                if (m != null) {
-                  chipsCtrl.text = '${rules.moneyToChips(m)}';
-                }
-              },
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('確認')),
-        ],
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('取消')),
+              FilledButton(
+                  key: const Key('poker-rebuy-confirm'),
+                  onPressed: (previewChips > 0 || previewMoney > 0)
+                      ? () => Navigator.pop(ctx, true)
+                      : null,
+                  child: const Text('確認')),
+            ],
+          );
+        },
       ),
     );
+    final chips = int.tryParse(chipsCtrl.text.trim());
+    final money = int.tryParse(moneyCtrl.text.trim());
+    chipsCtrl.dispose();
+    moneyCtrl.dispose();
+    chipsFocus.dispose();
+    moneyFocus.dispose();
     if (ok != true) return;
-    final chips = int.tryParse(chipsCtrl.text);
-    final money = int.tryParse(moneyCtrl.text);
-    if (chips == null && money == null) return;
-    await game.pokerRebuy(playerId, chips: chips, money: money);
+    if (editingMoney && money != null && money > 0) {
+      await game.pokerRebuy(playerId, money: money);
+    } else if (chips != null && chips > 0) {
+      await game.pokerRebuy(playerId, chips: chips);
+    } else if (money != null && money > 0) {
+      await game.pokerRebuy(playerId, money: money);
+    }
   }
 
   Future<void> _endHand(BuildContext context, GameController game) async {

@@ -19,6 +19,8 @@ import '../widgets/live_games_section.dart';
 import '../widgets/ui.dart';
 import 'day_session_screen.dart';
 import 'day_session_setup_screen.dart';
+import 'direct_result_entry_screen.dart';
+import 'friends_screen.dart';
 import 'ledger_screen.dart';
 import 'profile_screen.dart';
 import 'join_room_sheet.dart';
@@ -28,7 +30,9 @@ import 'table_screen.dart';
 import '../widgets/confirm_delete.dart';
 import '../widgets/premium_lock.dart';
 import '../billing/entitlement_service.dart';
+import '../platform/web_updater.dart';
 import '../tutorial/tutorial.dart';
+import '../tutorial/tutorial_content.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.repo, required this.api});
@@ -44,11 +48,15 @@ class _HomeScreenState extends State<HomeScreen> {
       DaySessionRepository(widget.repo.appDb, widget.repo);
   List<SessionSummary> _sessions = [];
   List<DaySession> _daySessions = [];
+  Map<String, String> _groupNames = const {};
   bool _loading = true;
   String _myName = '我';
   Uint8List? _myAvatar;
   StreamSubscription<void>? _changesSub;
   Timer? _refreshDebounce;
+  String? _availableUpdate;
+  final _searchCtrl = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -63,11 +71,19 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       maybeShowTutorialOnFirstRun(context, repo: widget.repo);
+      _checkWebUpdate();
     });
+  }
+
+  Future<void> _checkWebUpdate() async {
+    final next = await checkWebUpdateAvailable(appVersionLabel);
+    if (!mounted || next == null) return;
+    setState(() => _availableUpdate = next);
   }
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     _refreshDebounce?.cancel();
     _changesSub?.cancel();
     super.dispose();
@@ -90,6 +106,8 @@ class _HomeScreenState extends State<HomeScreen> {
       for (final s in list)
         if (!dayGameIds.contains(s.id)) s,
     ];
+    final groups = await widget.repo.allGroups();
+    final groupNames = {for (final g in groups) g.id: g.name};
     final meId = await widget.repo.mePlayerId();
     final avatar = meId == null ? null : await widget.repo.avatarOf(meId);
     var name = widget.api.me?.displayName;
@@ -102,6 +120,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _sessions = standalone;
       _daySessions = days;
+      _groupNames = groupNames;
       _myAvatar = avatar;
       _myName = name ?? '我';
       _loading = false;
@@ -237,6 +256,24 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     Tooltip(
+                      message: '直接補錄過往結果',
+                      child: TextButton(
+                        key: const Key('home-direct-entry'),
+                        onPressed: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => DirectResultEntryScreen(
+                                gameRepo: widget.repo,
+                                api: widget.api,
+                              ),
+                            ),
+                          );
+                          await _reload();
+                        },
+                        child: const Text('補錄'),
+                      ),
+                    ),
+                    Tooltip(
                       message: '教學',
                       child: TextButton(
                         key: const Key('home-tutorial'),
@@ -245,6 +282,34 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: const Text('教學'),
                       ),
                     ),
+                    if (widget.api.me != null &&
+                        widget.api.hasServer &&
+                        PremiumScope.unlocked(context))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Tooltip(
+                          message: '好友與圈子聊天',
+                          child: IconButton.filled(
+                            key: const Key('home-friends'),
+                            style: IconButton.styleFrom(
+                              backgroundColor: AppColors.felt,
+                              foregroundColor: AppColors.goldSoft,
+                            ),
+                            onPressed: () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => FriendsScreen(
+                                    api: widget.api,
+                                    repo: widget.repo,
+                                  ),
+                                ),
+                              );
+                              await _reload();
+                            },
+                            icon: const Icon(Icons.groups_outlined),
+                          ),
+                        ),
+                      ),
                     IconButton.filled(
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.ink,
@@ -294,129 +359,268 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
                 child: Container(height: 2, color: AppColors.gold),
               ),
-              // 免費：完全唔顯示朋友相關（即時牌局係朋友功能）
-              if (PremiumScope.unlocked(context))
-                LiveGamesSection(api: widget.api, repo: widget.repo),
-              if (_daySessions.isNotEmpty)
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final single = _daySessions.length == 1;
-                    return SizedBox(
-                      height: 78,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                        itemCount: _daySessions.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (context, i) {
-                          final d = _daySessions[i];
-                          final card = PaperCard(
-                            key: ValueKey('day-session-${d.id}'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            onTap: () async {
-                              await Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => DaySessionScreen(
-                                    dayId: d.id,
-                                    dayRepo: _dayRepo,
-                                    gameRepo: widget.repo,
-                                    api: widget.api,
-                                  ),
-                                ),
-                              );
-                              await _reload();
-                            },
-                            onLongPress: () => _deleteDaySession(d),
-                            child: Row(
-                              mainAxisSize: single
-                                  ? MainAxisSize.max
-                                  : MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  fit: single ? FlexFit.tight : FlexFit.loose,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        d.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w800,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: Color(0x991C140E),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                IconButton(
-                                  tooltip: '刪除全日局',
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(
-                                    minWidth: 28,
-                                    minHeight: 28,
-                                  ),
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    size: 18,
-                                    color: AppColors.lacquer,
-                                  ),
-                                  onPressed: () => _deleteDaySession(d),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (single) {
-                            return SizedBox(
-                              width: (constraints.maxWidth - 32)
-                                  .clamp(220.0, double.infinity),
-                              child: card,
-                            );
-                          }
-                          return ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 220),
-                            child: card,
-                          );
-                        },
+              if (_availableUpdate != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Material(
+                    key: const Key('web-update-banner'),
+                    color: AppColors.lacquer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
                       ),
-                    );
-                  },
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.system_update_alt,
+                            color: AppColors.goldSoft,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '有新版（$_availableUpdate），撳嚟更新',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            key: const Key('web-update-now'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.goldSoft,
+                              foregroundColor: AppColors.ink,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: applyWebUpdate,
+                            child: const Text('立即更新'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (!_loading && (_sessions.isNotEmpty || _daySessions.isNotEmpty))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: TextField(
+                    key: const Key('home-session-search'),
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                    decoration: InputDecoration(
+                      hintText: '搜尋牌局名稱、圈子或玩家…',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.85),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(
+                          color: AppColors.gold.withValues(alpha: 0.5),
+                        ),
+                      ),
+                      suffixIcon: _searchQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清除搜尋',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            ),
+                    ),
+                  ),
                 ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
-                    : _sessions.isEmpty
-                        ? Center(
-                            child: Text(
-                              _daySessions.isEmpty
-                                  ? '未有牌局'
-                                  : '今日場次已收納於上方全日局',
-                              textAlign: TextAlign.center,
+                    : Builder(builder: (context) {
+                        final q = _searchQuery.toLowerCase();
+                        final filteredDays = q.isEmpty
+                            ? _daySessions
+                            : [
+                                for (final d in _daySessions)
+                                  if (d.title.toLowerCase().contains(q) ||
+                                      (d.groupId != null &&
+                                          (_groupNames[d.groupId]
+                                                  ?.toLowerCase()
+                                                  .contains(q) ??
+                                              false)) ||
+                                      d.players.any((p) =>
+                                          p.name.toLowerCase().contains(q)) ||
+                                      d.games.any((g) =>
+                                          g.title.toLowerCase().contains(q)))
+                                    d,
+                              ];
+                        final filteredSessions = q.isEmpty
+                            ? _sessions
+                            : [
+                                for (final s in _sessions)
+                                  if (s.title.toLowerCase().contains(q) ||
+                                      (s.groupName?.toLowerCase().contains(q) ??
+                                          false) ||
+                                      s.playerNames.any(
+                                          (n) => n.toLowerCase().contains(q)))
+                                    s,
+                              ];
+                        return CustomScrollView(
+                        slivers: [
+                          if (PremiumScope.unlocked(context))
+                            SliverToBoxAdapter(
+                              child: LiveGamesSection(
+                                api: widget.api,
+                                repo: widget.repo,
+                              ),
                             ),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 210),
-                            itemCount: _sessions.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: 12),
-                            itemBuilder: (context, i) {
-                              final s = _sessions[i];
+                          if (filteredDays.isNotEmpty)
+                            SliverToBoxAdapter(
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final single = filteredDays.length == 1;
+                                  return SizedBox(
+                                    height: 78,
+                                    child: ListView.separated(
+                                      scrollDirection: Axis.horizontal,
+                                      padding: const EdgeInsets.fromLTRB(
+                                          16, 0, 16, 10),
+                                      itemCount: filteredDays.length,
+                                      separatorBuilder: (_, __) =>
+                                          const SizedBox(width: 8),
+                                      itemBuilder: (context, i) {
+                                        final d = filteredDays[i];
+                                        final card = PaperCard(
+                                          key: ValueKey('day-session-${d.id}'),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 8,
+                                          ),
+                                          onTap: () async {
+                                            await Navigator.of(context).push(
+                                              MaterialPageRoute<void>(
+                                                builder: (_) =>
+                                                    DaySessionScreen(
+                                                  dayId: d.id,
+                                                  dayRepo: _dayRepo,
+                                                  gameRepo: widget.repo,
+                                                  api: widget.api,
+                                                ),
+                                              ),
+                                            );
+                                            await _reload();
+                                          },
+                                          onLongPress: () =>
+                                              _deleteDaySession(d),
+                                          child: Row(
+                                            mainAxisSize: single
+                                                ? MainAxisSize.max
+                                                : MainAxisSize.min,
+                                            children: [
+                                              Flexible(
+                                                fit: single
+                                                    ? FlexFit.tight
+                                                    : FlexFit.loose,
+                                                child: Column(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      d.title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        fontSize: 13,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      '${d.games.length} 場 · ${d.totalHands} 鋪 · ${d.isSettled ? '已結算' : '進行中'}',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 11,
+                                                        color:
+                                                            Color(0x991C140E),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              IconButton(
+                                                tooltip: '刪除全日局',
+                                                padding: EdgeInsets.zero,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 28,
+                                                  minHeight: 28,
+                                                ),
+                                                icon: const Icon(
+                                                  Icons.delete_outline,
+                                                  size: 18,
+                                                  color: AppColors.lacquer,
+                                                ),
+                                                onPressed: () =>
+                                                    _deleteDaySession(d),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                        if (single) {
+                                          return SizedBox(
+                                            width: (constraints.maxWidth - 32)
+                                                .clamp(220.0, double.infinity),
+                                            child: card,
+                                          );
+                                        }
+                                        return ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                              minWidth: 220),
+                                          child: card,
+                                        );
+                                      },
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          if (filteredSessions.isEmpty)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(
+                                child: Text(
+                                  q.isNotEmpty
+                                      ? (filteredDays.isEmpty
+                                          ? '搵唔到符合「$_searchQuery」嘅牌局'
+                                          : '符合搜尋嘅全日局已列於上方')
+                                      : (filteredDays.isEmpty
+                                          ? '未有牌局'
+                                          : '今日場次已收納於上方全日局'),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            )
+                          else
+                            SliverPadding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 0, 16, 210),
+                              sliver: SliverList.separated(
+                                itemCount: filteredSessions.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 12),
+                                itemBuilder: (context, i) {
+                              final s = filteredSessions[i];
                               final settled = s.status == 'settled';
                               return Dismissible(
                                 key: ValueKey(s.id),
@@ -523,7 +727,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               );
                             },
-                          ),
+                              ),
+                            ),
+                        ],
+                      );
+                    }),
               ),
             ],
           ),

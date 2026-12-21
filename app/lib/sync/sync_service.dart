@@ -258,7 +258,14 @@ class SyncService {
       var n = 0;
       for (final s in raw) {
         final id = s['id'] as String?;
-        if (id == null || localIds.contains(id) || gone.contains(id)) continue;
+        if (id == null || gone.contains(id)) continue;
+        final summaryGroupId = s['groupId'] as String?;
+        if (localIds.contains(id)) {
+          if (summaryGroupId != null && summaryGroupId.isNotEmpty) {
+            await repo.backfillSessionGroupId(id, summaryGroupId);
+          }
+          continue;
+        }
         Map<String, dynamic> full = Map<String, dynamic>.from(s);
         try {
           full = await api.session(id);
@@ -268,6 +275,7 @@ class SyncService {
         final game = full['game'];
         final players =
             (full['players'] as List? ?? const []).cast<Map<String, dynamic>>();
+        final groupId = (full['groupId'] as String?) ?? summaryGroupId;
         if (game is Map<String, dynamic>) {
           await importHostedGame(
             repo,
@@ -275,6 +283,7 @@ class SyncService {
             players,
             markSynced: true,
             settledAtMs: (full['settledAt'] as num?)?.toInt(),
+            groupId: groupId,
           );
         } else {
           await repo.importCloudStub(full);
@@ -302,12 +311,16 @@ class SyncService {
         for (final e in (await repo.accountLinks()).entries) e.value: e.key,
       };
       byAccount[me.id] = meId;
-      // 本機刪咗但未通知伺服器嘅，唔好喺伺服器清單出返嚟。
+      // 本機刪咗但未通知伺服器嘅，唔好喺伺服器清單出返嚟；只計已找數牌局，同本機口徑一致。
       final gone = await repo.tombstonedIds();
       return [
         for (final s in raw)
-          if (!gone.contains(s['id'])) recordFromServer(s, byAccount),
-      ];
+          if (!gone.contains(s['id']))
+            () {
+              final rec = recordFromServer(s, byAccount);
+              return (!rec.live && rec.settledAt != null) ? rec : null;
+            }(),
+      ].whereType<SessionRecord>().toList();
     } on ApiException {
       return [];
     }

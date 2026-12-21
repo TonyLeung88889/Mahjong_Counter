@@ -851,4 +851,335 @@ void main() {
       contains('sess-uuid-order'),
     );
   });
+
+  test('已結德州局合併本機玩家（game.poker remapped 或舊版未 remap 殘留舊 id 自動修復）成功；改籌碼仍回 409',
+      () async {
+    final host = await register('host6');
+    final friend = await register('friend6');
+    await makeFriends(host, friend, 'friend6');
+
+    final initialPokerPayload = {
+      'title': '已結德州1220U',
+      'startedAt': 1700000000000,
+      'settledAt': 1700003600000,
+      'mode': 'poker',
+      'players': [
+        {
+          'key': 'p-host',
+          'name': 'host6',
+          'userId': host.id,
+          'net': 10,
+        },
+        {
+          'key': 'p-local-poker',
+          'name': '補連德州1220U',
+          'userId': null,
+          'net': -10,
+        },
+      ],
+      'transfers': [
+        {'from': 'p-local-poker', 'to': 'p-host', 'amount': 10},
+      ],
+      'game': {
+        'v': 1,
+        'players': [
+          {'id': 'p-host', 'name': 'host6'},
+          {'id': 'p-local-poker', 'name': '補連德州1220U'},
+        ],
+        'hands': <Object>[],
+        'extras': [
+          {
+            'afterHand': 0,
+            'seq': 0,
+            'kind': 'settleAdjust',
+            'actorId': 'p-host',
+            'deltas': [
+              {'playerId': 'p-host', 'amount': 10},
+              {'playerId': 'p-local-poker', 'amount': -10},
+            ],
+          },
+        ],
+        'poker': {
+          'chips': {'p-host': 1100, 'p-local-poker': 900},
+          'moneyIn': {'p-host': 100, 'p-local-poker': 100},
+          'buttonIndex': 0,
+          'handInProgress': false,
+        },
+      },
+    };
+    expect(
+      (await send('PUT', '/sessions/sess-poker-autoheal',
+              token: host.token, body: initialPokerPayload))
+          .statusCode,
+      200,
+    );
+
+    // 1. 自動修復情境：舊版 client 合併後 players/transfers/extras 已改去 p-friend-existing，
+    // 但 game.poker 仲留住舊 p-local-poker → 伺服器應接受並即時同步畀 friend6（200）
+    final stalePokerMerged = {
+      ...initialPokerPayload,
+      'players': [
+        {'key': 'p-host', 'name': 'host6', 'userId': host.id, 'net': 10},
+        {
+          'key': 'p-friend-existing',
+          'name': 'friend6',
+          'userId': friend.id,
+          'net': -10,
+        },
+      ],
+      'transfers': [
+        {'from': 'p-friend-existing', 'to': 'p-host', 'amount': 10},
+      ],
+      'game': {
+        'v': 1,
+        'players': [
+          {'id': 'p-host', 'name': 'host6'},
+          {'id': 'p-friend-existing', 'name': 'friend6'},
+        ],
+        'hands': <Object>[],
+        'extras': [
+          {
+            'afterHand': 0,
+            'seq': 0,
+            'kind': 'settleAdjust',
+            'actorId': 'p-host',
+            'deltas': [
+              {'playerId': 'p-friend-existing', 'amount': -10},
+              {'playerId': 'p-host', 'amount': 10},
+            ],
+          },
+        ],
+        'poker': {
+          'chips': {'p-host': 1100, 'p-local-poker': 900},
+          'moneyIn': {'p-host': 100, 'p-local-poker': 100},
+          'buttonIndex': 0,
+          'handInProgress': false,
+        },
+      },
+    };
+    expect(
+      (await send('PUT', '/sessions/sess-poker-autoheal',
+              token: host.token, body: stalePokerMerged))
+          .statusCode,
+      200,
+    );
+
+    final friendSessions = await bodyOf(
+      await send('GET', '/me/sessions', token: friend.token),
+    );
+    expect(
+      (friendSessions['sessions'] as List).map((s) => (s as Map)['id']),
+      contains('sess-poker-autoheal'),
+    );
+
+    // 2. 新版 client：game.poker 已 remap 且 map key 順序唔同 → 200
+    expect(
+      (await send('PUT', '/sessions/sess-poker-remapped',
+              token: host.token, body: initialPokerPayload))
+          .statusCode,
+      200,
+    );
+    final remappedPokerPayload = {
+      ...stalePokerMerged,
+      'game': {
+        ...(stalePokerMerged['game'] as Map<String, dynamic>),
+        'poker': {
+          'moneyIn': {'p-friend-existing': 100, 'p-host': 100},
+          'chips': {'p-friend-existing': 900, 'p-host': 1100},
+          'handInProgress': false,
+          'buttonIndex': 0,
+        },
+      },
+    };
+    expect(
+      (await send('PUT', '/sessions/sess-poker-remapped',
+              token: host.token, body: remappedPokerPayload))
+          .statusCode,
+      200,
+    );
+
+    // 3. 嘗試篡改 game.poker 入面嘅籌碼數 → 依然嚴格 409 SESSION_LOCKED
+    final tamperedPoker = {
+      ...remappedPokerPayload,
+      'game': {
+        ...(remappedPokerPayload['game'] as Map<String, dynamic>),
+        'poker': {
+          'moneyIn': {'p-friend-existing': 100, 'p-host': 100},
+          'chips': {'p-friend-existing': 800, 'p-host': 1200},
+          'handInProgress': false,
+          'buttonIndex': 0,
+        },
+      },
+    };
+    final tamperedRes = await send('PUT', '/sessions/sess-poker-remapped',
+        token: host.token, body: tamperedPoker);
+    expect(tamperedRes.statusCode, 409);
+    expect((await bodyOf(tamperedRes))['code'], 'SESSION_LOCKED');
+  });
+
+  test('5人以上直接補錄麻雀局（0鋪已找數、無 swaps）允許上傳同步；有實際鋪數但缺 swaps 仍回 400',
+      () async {
+    final host = await register('host_bf5');
+    final friend = await register('friend_bf5');
+    await makeFriends(host, friend, 'friend_bf5');
+
+    final directBackfill5 = {
+      'title': '全日局5人補錄',
+      'startedAt': 1700000000000,
+      'settledAt': 1700000000000,
+      'mode': 'hongKong',
+      'players': [
+        {'key': 'p1', 'name': 'host_bf5', 'userId': host.id, 'net': 40},
+        {'key': 'p2', 'name': 'friend_bf5', 'userId': friend.id, 'net': -10},
+        {'key': 'p3', 'name': '甲', 'userId': null, 'net': -10},
+        {'key': 'p4', 'name': '乙', 'userId': null, 'net': -10},
+        {'key': 'p5', 'name': '丙', 'userId': null, 'net': -10},
+      ],
+      'transfers': [
+        {'from': 'p2', 'to': 'p1', 'amount': 10},
+        {'from': 'p3', 'to': 'p1', 'amount': 10},
+        {'from': 'p4', 'to': 'p1', 'amount': 10},
+        {'from': 'p5', 'to': 'p1', 'amount': 10},
+      ],
+      'game': {
+        'v': 1,
+        'players': [
+          {'id': 'p1', 'name': 'host_bf5'},
+          {'id': 'p2', 'name': 'friend_bf5'},
+          {'id': 'p3', 'name': '甲'},
+          {'id': 'p4', 'name': '乙'},
+          {'id': 'p5', 'name': '丙'},
+        ],
+        'hands': <Object>[],
+        'extras': [
+          {
+            'afterHand': 0,
+            'seq': 0,
+            'kind': 'settleAdjust',
+            'actorId': 'p1',
+            'deltas': [
+              {'playerId': 'p1', 'amount': 40},
+              {'playerId': 'p2', 'amount': -10},
+              {'playerId': 'p3', 'amount': -10},
+              {'playerId': 'p4', 'amount': -10},
+              {'playerId': 'p5', 'amount': -10},
+            ],
+          },
+        ],
+      },
+    };
+    final ok = await send(
+      'PUT',
+      '/sessions/sess-direct-bf5',
+      token: host.token,
+      body: directBackfill5,
+    );
+    expect(ok.statusCode, 200);
+
+    final friendSessions = await bodyOf(
+      await send('GET', '/me/sessions', token: friend.token),
+    );
+    expect(
+      (friendSessions['sessions'] as List).map((s) => (s as Map)['id']),
+      contains('sess-direct-bf5'),
+    );
+
+    final withHandsNoSwap = {
+      ...directBackfill5,
+      'game': {
+        ...(directBackfill5['game'] as Map<String, dynamic>),
+        'hands': [
+          {
+            'i': 1,
+            't': 'discard',
+            'w': ['p1'],
+            'd': 'p2',
+            'f': 3,
+            'x': [
+              ['p1', 10, 1, 0, 0],
+              ['p2', -10, 0, 1, 0],
+            ],
+          },
+        ],
+      },
+    };
+    final bad = await send(
+      'PUT',
+      '/sessions/sess-hands-noswap',
+      token: host.token,
+      body: withHandsNoSwap,
+    );
+    expect(bad.statusCode, 400);
+    expect((await bodyOf(bad))['error'], contains('換人'));
+  });
+
+  test('已找數牌局純改牌局名稱（title 同 game.title）允許重新上傳（200）；同步改銀碼仍回 409',
+      () async {
+    final host = await register('host_rename');
+    final settledPayload = {
+      'title': '舊牌局名',
+      'startedAt': 1700000000000,
+      'settledAt': 1700003600000,
+      'mode': 'hongKong',
+      'players': [
+        {'key': 'p1', 'name': 'host_rename', 'userId': host.id, 'net': 20},
+        {'key': 'p2', 'name': '對手', 'userId': null, 'net': -20},
+      ],
+      'transfers': [
+        {'from': 'p2', 'to': 'p1', 'amount': 20},
+      ],
+      'game': {
+        'v': 1,
+        'title': '舊牌局名',
+        'players': [
+          {'id': 'p1', 'name': 'host_rename'},
+          {'id': 'p2', 'name': '對手'},
+        ],
+        'hands': <Object>[],
+      },
+    };
+    expect(
+      (await send('PUT', '/sessions/sess-rename-settled',
+              token: host.token, body: settledPayload))
+          .statusCode,
+      200,
+    );
+
+    final renamedPayload = {
+      ...settledPayload,
+      'title': '新牌局名',
+      'game': {
+        ...(settledPayload['game'] as Map<String, dynamic>),
+        'title': '新牌局名',
+      },
+    };
+    final ok = await send(
+      'PUT',
+      '/sessions/sess-rename-settled',
+      token: host.token,
+      body: renamedPayload,
+    );
+    expect(ok.statusCode, 200);
+
+    final fetched = await bodyOf(
+      await send('GET', '/sessions/sess-rename-settled', token: host.token),
+    );
+    expect(fetched['title'], '新牌局名');
+
+    final renamedAndTampered = {
+      ...renamedPayload,
+      'players': [
+        {'key': 'p1', 'name': 'host_rename', 'userId': host.id, 'net': 50},
+        {'key': 'p2', 'name': '對手', 'userId': null, 'net': -50},
+      ],
+    };
+    final bad = await send(
+      'PUT',
+      '/sessions/sess-rename-settled',
+      token: host.token,
+      body: renamedAndTampered,
+    );
+    expect(bad.statusCode, 409);
+    expect((await bodyOf(bad))['code'], 'SESSION_LOCKED');
+  });
 }

@@ -56,6 +56,7 @@ class _SetupScreenState extends State<SetupScreen> {
   final _newGroup = TextEditingController();
   ChongMode _chong = ChongMode.full;
   late GameMode _mode = widget.initialMode;
+  late bool _userPickedMode = widget.initialMode != GameMode.hongKong;
   PokerMode _pokerMode = PokerMode.chips;
   final _pokerChips = TextEditingController(text: '1000');
   final _pokerMoney = TextEditingController(text: '100');
@@ -143,6 +144,8 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// 撳 chip：同一帳號／同一人只可以坐一個位；已坐就同嗰個位對調。
+  /// 東位預設係自己：如果喺東位撳咗其他好友 chip，而其他座位仲有空位，優先填入第一個空位，
+  /// 避免誤覆蓋自己個東位。
   void _pick(int seat, Candidate c) {
     _ensurePokerSeats();
     final seatCount = _mode == GameMode.poker ? _pokerSeatCount : 4;
@@ -154,9 +157,19 @@ class _SetupScreenState extends State<SetupScreen> {
       final moved = _pickAt(seat);
       final movedName = _nameAt(seat);
       _setPickAt(from, moved, movedName);
-      break;
+      _setPickAt(seat, c, c.name);
+      return;
     }
-    _setPickAt(seat, c, c.name);
+    var targetSeat = seat;
+    if (seat == 0 && !c.self && (_pickAt(0)?.self ?? false)) {
+      for (var j = 1; j < seatCount; j++) {
+        if (_pickAt(j) == null && _nameAt(j).trim().isEmpty) {
+          targetSeat = j;
+          break;
+        }
+      }
+    }
+    _setPickAt(targetSeat, c, c.name);
   }
 
   Candidate? _pickAt(int i) {
@@ -506,10 +519,11 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _loadGroupDefaults(String? groupId) async {
+    if (_userPickedMode) return;
     final r = await widget.repo.defaultRulesFor(groupId);
-    if (!mounted) return;
+    if (!mounted || r == null || _userPickedMode) return;
     setState(() {
-      if (r != null) _applyRules(r);
+      _applyRules(r);
     });
   }
 
@@ -739,6 +753,7 @@ class _SetupScreenState extends State<SetupScreen> {
                     selectedColor: AppColors.goldSoft,
                     onSelected: (_) => setState(() {
                       _selectedPresetKey = 'mine:${p.id}';
+                      _userPickedMode = true;
                       _applyRules(p.rules);
                     }),
                   ),
@@ -757,6 +772,7 @@ class _SetupScreenState extends State<SetupScreen> {
                       setState(() {
                         _selectedPresetKey = 'group:${g.id}';
                         _groupId = g.id;
+                        _userPickedMode = true;
                         _applyRules(r);
                       });
                       await _loadGuildPresets(g.id);
@@ -778,6 +794,7 @@ class _SetupScreenState extends State<SetupScreen> {
                           : raw as Map<String, dynamic>;
                       setState(() {
                         _selectedPresetKey = 'guild:${p['id']}';
+                        _userPickedMode = true;
                         _applyRules(RuleSet.fromJson(map));
                       });
                     } on Object {
@@ -792,6 +809,7 @@ class _SetupScreenState extends State<SetupScreen> {
                   selectedColor: AppColors.goldSoft,
                   onSelected: (_) => setState(() {
                     _selectedPresetKey = 'builtin:${p.label}';
+                    _userPickedMode = true;
                     _applyRules(p.rules);
                   }),
                 ),
@@ -954,11 +972,66 @@ class _SetupScreenState extends State<SetupScreen> {
             ),
           ], // end if (_mode != GameMode.poker)
           const SizedBox(height: 24),
-          BusyButton(
-            key: const Key('start-game'),
-            onPressed: _go,
-            label: const Text('開始記分'),
-          ),
+          Builder(builder: (_) {
+            final seatCount = _mode == GameMode.poker ? _pokerSeatCount : 4;
+            final ctrls = _mode == GameMode.poker
+                ? [..._names, ..._extraPokerNameCtrls].take(seatCount).toList()
+                : _names;
+            final picks = _mode == GameMode.poker
+                ? [..._picked, ..._extraPokerPicked].take(seatCount).toList()
+                : _picked;
+            final names = [
+              for (var i = 0; i < ctrls.length; i++)
+                ctrls[i].text.trim().isEmpty
+                    ? '玩家${i + 1}'
+                    : ctrls[i].text.trim(),
+            ];
+            final dup = duplicateSeatError(picks, names);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (dup != null) ...[
+                  Container(
+                    key: const Key('setup-dup-warning'),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x1AB42318),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFB42318)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 18,
+                          color: Color(0xFFB42318),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            dup,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFB42318),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                BusyButton(
+                  key: const Key('start-game'),
+                  onPressed: dup != null ? null : _go,
+                  label: const Text('開始記分'),
+                ),
+              ],
+            );
+          }),
         ],
       ),
     );
@@ -984,6 +1057,7 @@ class _SetupScreenState extends State<SetupScreen> {
         selected: {_mode},
         onSelectionChanged: (s) => setState(() {
           _mode = s.first;
+          _userPickedMode = true;
           _selectedPresetKey = null;
         }),
       ),

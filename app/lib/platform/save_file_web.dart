@@ -4,9 +4,12 @@ import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 
 Future<void> saveDownloadedFile(String name, Uint8List bytes) async {
+  final mime = name.toLowerCase().endsWith('.csv')
+      ? 'text/csv;charset=utf-8'
+      : 'application/octet-stream';
   final blob = web.Blob(
     [bytes.toJS].toJS,
-    web.BlobPropertyBag(type: 'application/octet-stream'),
+    web.BlobPropertyBag(type: mime),
   );
   final url = web.URL.createObjectURL(blob);
   final a = web.HTMLAnchorElement()

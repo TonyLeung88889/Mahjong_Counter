@@ -110,6 +110,11 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
     if (name == null || name.isEmpty) return;
     final g = await widget.repo.createGroup(name);
     _filter = g.id;
+    try {
+      await SyncService(widget.repo, widget.api).syncGroups();
+    } on Object {
+      // 離線：先留本機，之後再同步
+    }
     await _reload();
   }
 
@@ -369,7 +374,21 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
     );
   }
 
-  void _openChat(SavedGroup g) {
+  Future<void> _ensureGroupSynced(SavedGroup g) async {
+    if (!g.iAmOwner) return;
+    try {
+      final dirty = await widget.repo.dirtyGroupIds();
+      if (dirty.contains(g.id)) {
+        await SyncService(widget.repo, widget.api).syncGroups();
+      }
+    } on Object {
+      // 離線時由後續頁顯示錯誤
+    }
+  }
+
+  Future<void> _openChat(SavedGroup g) async {
+    await _ensureGroupSynced(g);
+    if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => GuildChatScreen(api: widget.api, group: g),
@@ -377,7 +396,9 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
     );
   }
 
-  void _openStats(SavedGroup g) {
+  Future<void> _openStats(SavedGroup g) async {
+    await _ensureGroupSynced(g);
+    if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => GuildStatsScreen(api: widget.api, group: g),
@@ -386,6 +407,7 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
   }
 
   Future<void> _manageGuildPresets(SavedGroup g) async {
+    await _ensureGroupSynced(g);
     List<Map<String, dynamic>> presets = [];
     try {
       presets = await widget.api.listGroupPresets(g.id);
@@ -604,9 +626,7 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
         if (!c.self &&
             (_filter != null
                 ? roster.groupsOf(c).contains(_filter) &&
-                    (q.isEmpty ||
-                        matchesQuery(c, q) ||
-                        roster.groupsOf(c).any(matchedGroupIds.contains))
+                    (q.isEmpty || matchesQuery(c, q))
                 : q.isEmpty
                     ? true
                     : matchesQuery(c, q) ||
@@ -640,6 +660,44 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
             onQuery: (_) => setState(() {}),
             onFilter: (g) => setState(() => _filter = g),
           ),
+          if (_filter == null && q.isEmpty && roster.groups.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final g in roster.groups)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: PlayerAvatar(
+                  name: g.name,
+                  bytes: _groupIcons[g.id],
+                  size: 36,
+                ),
+                title: Text(
+                  g.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  g.iAmOwner ? '擁有者 · 撳入去睇成員同戰績' : '成員 · 撳入去睇成員同戰績',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: OutlinedButton.icon(
+                  key: ValueKey('guild-chat-quick-${g.id}'),
+                  onPressed: () => _openChat(g),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                  ),
+                  icon: const Icon(Icons.chat_bubble_outline, size: 16),
+                  label: const Text('聊天'),
+                ),
+                onTap: () => setState(() => _filter = g.id),
+              ),
+            const Divider(),
+          ],
           if (q.isNotEmpty && matchedGroups.isNotEmpty && _filter == null) ...[
             const Padding(
               padding: EdgeInsets.only(top: 4, bottom: 4),

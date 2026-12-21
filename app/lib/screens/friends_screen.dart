@@ -86,7 +86,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   bool _friendMatches(RemoteUser u, String query) {
-    final q = query.trim().toLowerCase();
+    final raw = query.trim().toLowerCase();
+    if (raw.isEmpty) return true;
+    final q = raw.startsWith('@') ? raw.substring(1) : raw;
     if (q.isEmpty) return true;
     return u.displayName.toLowerCase().contains(q) ||
         u.username.toLowerCase().contains(q);
@@ -262,7 +264,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                           ),
                   ),
                 ),
-                if (_suggestions.isNotEmpty) ...[
+                if (_suggestions.isNotEmpty && _friendQuery.text.trim().isEmpty) ...[
                   const SizedBox(height: 16),
                   Row(
                     children: [
@@ -335,6 +337,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
                       icon: const Icon(Icons.person_add_alt_1),
                       label: const Text('加好友'),
                     ),
+                  )
+                else if (lists.friends
+                    .where((u) => _friendMatches(u, _friendQuery.text))
+                    .isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Text('搵唔到符合嘅好友'),
                   )
                 else
                   for (final u in lists.friends)

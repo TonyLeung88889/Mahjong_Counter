@@ -129,8 +129,10 @@ class CandidateLoader {
       final remote = await api.listGroups().timeout(const Duration(seconds: 4));
       final links = await repo.accountLinks();
       final byAccount = {for (final e in links.entries) e.value: e.key};
-      var mePid = await repo.mePlayerId();
-      if (mePid == null) return;
+      final mePid = await repo.ensureMePlayer(
+        accountId: api.me!.id,
+        displayName: api.me!.displayName,
+      );
       byAccount[api.me!.id] = mePid;
       final dirtyIds = await repo.dirtyGroupIds();
       final friendIds = {for (final f in await _friends()) f.id};
@@ -177,10 +179,22 @@ class CandidateLoader {
           }
           localMembers.add(pid);
         }
-        // 只補成員／名；唔走 upsertSyncedGroup（會清 dirty／icon_pending）。
         final groups = await repo.allGroups();
         final local = groups.where((x) => x.id == gid).firstOrNull;
-        if (local == null) continue;
+        if (local == null) {
+          // 成員新加入或未完成完整 sync 時，即刻把伺服器圈子寫入本機，確保「我的圈子」即時見到聊天入口。
+          await repo.upsertSyncedGroup(
+            id: gid,
+            name: (g['name'] as String?) ?? '',
+            updatedAt: (g['updatedAt'] as num?)?.toInt() ?? 0,
+            iconVersion: (g['iconVersion'] as num?)?.toInt(),
+            rulesJson: g['rulesJson'] as String?,
+            memberPlayerIds: localMembers,
+            ownerId: g['ownerId'] as String?,
+            iAmOwner: g['iAmOwner'] == true,
+          );
+          continue;
+        }
         // dirty：本機較新（例如啱啱加咗好友入圈子），唔好 replace。
         if (!dirtyIds.contains(gid)) {
           // 保留本機未連結帳號嘅牌友（伺服器只存 accountId，唔好覆蓋本機分類）

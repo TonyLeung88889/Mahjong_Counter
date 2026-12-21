@@ -82,6 +82,19 @@ class GameRepository {
     return player;
   }
 
+  /// 按名稱搵現有玩家（精確比對）；搵唔到就建立並寫入新玩家。
+  Future<Player> findOrCreatePlayer(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) {
+      throw ArgumentError('玩家名稱唔可以空白');
+    }
+    final existing = await allPlayers();
+    for (final p in existing) {
+      if (p.name.trim() == clean) return p;
+    }
+    return upsertPlayer(Player(id: newId(), name: clean));
+  }
+
   // ---------- 頭像 ----------
 
   Future<void> setAvatar(String playerId, Uint8List? bytes) async {
@@ -152,6 +165,14 @@ class GameRepository {
     await setKv('poker_state:$sessionId', encoded);
     await _markPending(sessionId);
   }
+
+  /// 持久化跑馬仔多人自動輪換狀態（候補隊列與莊位）。
+  Future<void> savePaomaRotation(String sessionId, String? encoded) async {
+    await setKv('paoma_rotation:$sessionId', encoded);
+  }
+
+  Future<String?> loadPaomaRotation(String sessionId) =>
+      getKv('paoma_rotation:$sessionId');
 
   /// 「我」係邊個本機玩家。未揀過就用最近一場第一個座位（開枱預設「你」）。
   Future<String?> mePlayerId() async {
@@ -698,6 +719,32 @@ LIMIT 1
         whereArgs: [fromId],
       );
 
+      // 同步替換 kv 入面德州枱狀態（poker_state:<sid>）同跑馬仔輪換狀態嘅玩家 id，
+      // 避免已結算德州局連結／合併好友後 payload.game.poker 仲殘留舊 local id。
+      for (final sid in affectedSessions) {
+        for (final key in ['poker_state:$sid', 'paoma_rotation:$sid']) {
+          final kvRows = await txn.query(
+            'kv',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: [key],
+          );
+          if (kvRows.isEmpty) continue;
+          final raw = kvRows.first['value'] as String?;
+          if (raw == null || !raw.contains(fromId)) continue;
+          try {
+            final decoded = jsonDecode(raw);
+            final remapped = _remapJsonPlayerId(decoded, fromId, intoId);
+            await txn.update(
+              'kv',
+              {'value': jsonEncode(remapped)},
+              where: 'key = ?',
+              whereArgs: [key],
+            );
+          } catch (_) {}
+        }
+      }
+
       // 合併 pair_balances
       final pbRows = await txn.query(
         'pair_balances',
@@ -874,6 +921,28 @@ LIMIT 1
       }
     }
     notifyChanged();
+  }
+
+  Object? _remapJsonPlayerId(Object? v, String fromId, String intoId) {
+    if (v is String) return v == fromId ? intoId : v;
+    if (v is List) {
+      return [for (final x in v) _remapJsonPlayerId(x, fromId, intoId)];
+    }
+    if (v is Map) {
+      final out = <String, dynamic>{};
+      for (final e in v.entries) {
+        final rawKey = e.key.toString();
+        final nextKey = rawKey == fromId ? intoId : rawKey;
+        final nextVal = _remapJsonPlayerId(e.value, fromId, intoId);
+        if (out.containsKey(nextKey) && out[nextKey] is num && nextVal is num) {
+          out[nextKey] = (out[nextKey] as num) + nextVal;
+        } else {
+          out[nextKey] = nextVal;
+        }
+      }
+      return out;
+    }
+    return v;
   }
 
   Future<String?> accountOf(String playerId) async {
@@ -1650,6 +1719,7 @@ ORDER BY p.name
     required List<Player> players,
     required RuleSet rules,
     String? groupId,
+    DateTime? startedAt,
   }) async {
     for (final p in players) {
       await upsertPlayer(p);
@@ -1663,6 +1733,7 @@ ORDER BY p.name
       players: players,
       rules: rules,
       groupId: groupId,
+      startedAt: startedAt,
     );
     await db.insert('sessions', {
       'id': session.id,
@@ -1682,6 +1753,88 @@ ORDER BY p.name
     _changeGen[session.id] = 1;
     notifyChanged();
     return session;
+  }
+
+  /// 德州撲克牌局中途實時加人：補寫玩家與新座位，並標牌局待同步。
+  Future<void> addSeat(
+    String sessionId,
+    int seatIndex,
+    Player player, {
+    String? groupId,
+  }) async {
+    await upsertPlayer(player);
+    if (groupId != null && !isAutoPlaceholderPlayerName(player.name)) {
+      await addMember(groupId, player.id);
+    }
+    await db.insert(
+      'seats',
+      {
+        'session_id': sessionId,
+        'player_id': player.id,
+        'seat_index': seatIndex,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await _markPending(sessionId);
+  }
+
+  /// 直接補錄已結算對局結果（支援清章／跑馬仔／德州撲克，可自訂過往日期），
+  /// 寫入零和結算調整並走標準 settleSession，自動匯入對帳、戰績與雲端同步。
+  Future<GameSession> createDirectSettledSession({
+    required String title,
+    required List<Player> players,
+    required Map<String, int> nets,
+    required GameMode mode,
+    required DateTime date,
+    String? groupId,
+    RuleSet? rulesOverride,
+  }) async {
+    if (players.length < 2) {
+      throw ArgumentError('最少要有 2 位玩家');
+    }
+    var sum = 0;
+    for (final p in players) {
+      sum += nets[p.id] ?? 0;
+    }
+    if (sum != 0) {
+      throw ArgumentError('所有玩家盈虧總和必須等於 0（現時差 $sum）');
+    }
+    final rules = rulesOverride ??
+        switch (mode) {
+          GameMode.hongKong => RuleSet.hongKongFull,
+          GameMode.paoma => RuleSet.paomaDefault,
+          GameMode.poker => RuleSet.pokerDefault,
+        };
+    final session = await createSession(
+      title: title.trim().isEmpty ? '直接補錄牌局' : title.trim(),
+      players: players,
+      rules: rules,
+      groupId: groupId,
+      startedAt: date,
+    );
+    final nonZero = {
+      for (final p in players)
+        if ((nets[p.id] ?? 0) != 0) p.id: nets[p.id]!,
+    };
+    if (nonZero.isNotEmpty) {
+      final extra = session.recordSettleAdjust(nonZero);
+      await insertExtra(session.id, extra);
+    }
+    await settleSession(session, settledAt: date);
+    return session;
+  }
+
+  /// 改牌局名（本機更新並標待同步，雲端 PUT 會跟住覆寫 title）。
+  Future<void> renameSession(String sessionId, String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return;
+    await db.update(
+      'sessions',
+      {'title': trimmed},
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+    await _markPending(sessionId);
   }
 
   /// G-P1-03：開場後唔准改 Jackpot（或其他 rules_json）。
@@ -1751,10 +1904,11 @@ ORDER BY p.name
         byAccount[uid] = targetId;
       }
     }
+    final groupId = (raw['groupId'] as String?)?.trim();
     await db.insert('sessions', {
       'id': id,
       'title': (title == null || title.isEmpty) ? '牌局' : title,
-      'group_id': null,
+      'group_id': (groupId == null || groupId.isEmpty) ? null : groupId,
       'status': live ? SessionStatus.playing.name : SessionStatus.settled.name,
       'rules_json': '{}',
       'started_at': startedAt,
@@ -1776,7 +1930,24 @@ ORDER BY p.name
     notifyChanged();
   }
 
-  Future<void> importSession(GameSession s, {bool markSynced = false}) async {
+  /// 幫之前由雲端同步落嚟、漏咗 group_id 嘅舊場補回圈子 id（唔標待上傳）。
+  Future<void> backfillSessionGroupId(String sessionId, String groupId) async {
+    final trimmed = groupId.trim();
+    if (trimmed.isEmpty) return;
+    final updated = await db.update(
+      'sessions',
+      {'group_id': trimmed},
+      where: "id = ? AND (group_id IS NULL OR group_id = '')",
+      whereArgs: [sessionId],
+    );
+    if (updated > 0) notifyChanged();
+  }
+
+  Future<void> importSession(
+    GameSession s, {
+    bool markSynced = false,
+    String? groupId,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final p in s.participants) {
       await db.insert(
@@ -1785,10 +1956,12 @@ ORDER BY p.name
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
     }
+    final resolvedGroupId =
+        (groupId != null && groupId.trim().isNotEmpty) ? groupId.trim() : s.groupId;
     await db.insert('sessions', {
       'id': s.id,
       'title': s.title,
-      'group_id': null,
+      'group_id': resolvedGroupId,
       'status': s.status.name,
       'rules_json': jsonEncode(s.rules.toJson()),
       'started_at': s.startedAt.millisecondsSinceEpoch,
@@ -1854,6 +2027,75 @@ ORDER BY p.name
         'zimo': d.zimo,
       });
     }
+  }
+
+  /// 原地更新已修改嘅鋪數（含 Jackpot 連鎖重算影響嘅後續鋪數）。
+  Future<void> replaceHands(String sessionId, List<HandResult> hands) async {
+    if (hands.isEmpty) return;
+    await db.transaction((txn) async {
+      for (final hand in hands) {
+        final rows = await txn.query(
+          'hands',
+          columns: ['id'],
+          where: 'session_id = ? AND hand_index = ?',
+          whereArgs: [sessionId, hand.index],
+          limit: 1,
+        );
+        final int handId;
+        if (rows.isEmpty) {
+          handId = await txn.insert('hands', {
+            'session_id': sessionId,
+            'hand_index': hand.index,
+            'type': hand.type.name,
+            'winner_ids': jsonEncode(hand.winnerIds),
+            'discarder_id': hand.discarderId,
+            'faan': hand.faan,
+            'bao_player_id': hand.baoPlayerId,
+            'note': hand.note,
+            'horses': hand.horses,
+            'jackpot_inject': hand.jackpotInject,
+            'jackpot_award': hand.jackpotAward,
+            'jackpot_pool_after': hand.jackpotPoolAfter,
+            'created_at': DateTime.now().millisecondsSinceEpoch,
+          });
+        } else {
+          handId = rows.first['id'] as int;
+          await txn.update(
+            'hands',
+            {
+              'type': hand.type.name,
+              'winner_ids': jsonEncode(hand.winnerIds),
+              'discarder_id': hand.discarderId,
+              'faan': hand.faan,
+              'bao_player_id': hand.baoPlayerId,
+              'note': hand.note,
+              'horses': hand.horses,
+              'jackpot_inject': hand.jackpotInject,
+              'jackpot_award': hand.jackpotAward,
+              'jackpot_pool_after': hand.jackpotPoolAfter,
+            },
+            where: 'id = ?',
+            whereArgs: [handId],
+          );
+          await txn.delete(
+            'hand_deltas',
+            where: 'hand_id = ?',
+            whereArgs: [handId],
+          );
+        }
+        for (final d in hand.deltas) {
+          await txn.insert('hand_deltas', {
+            'hand_id': handId,
+            'player_id': d.playerId,
+            'amount': d.amount,
+            'hu': d.hu,
+            'chong': d.chong,
+            'zimo': d.zimo,
+          });
+        }
+      }
+    });
+    await _markPending(sessionId);
   }
 
   Future<void> deleteLastHand(String sessionId) async {
@@ -2109,7 +2351,7 @@ WHERE w.session_id = ?
     return out;
   }
 
-  Future<void> settleSession(GameSession session) async {
+  Future<void> settleSession(GameSession session, {DateTime? settledAt}) async {
     // 冪等保護：若資料庫已標記 settled，直接返回，杜絕 pair_balances／pair_game_balances 重複計帳。
     final existing = await db.query(
       'sessions',
@@ -2141,7 +2383,7 @@ WHERE w.session_id = ?
         'amount': t.amount,
       });
     }
-    final now = DateTime.now();
+    final now = settledAt ?? DateTime.now();
     await db.update(
       'sessions',
       {
@@ -2317,7 +2559,38 @@ WHERE w.session_id = ?
   Future<List<LedgerRow>> ledgerFor(String myId) async {
     final players = {for (final p in await allPlayers()) p.id: p.name};
     final groups = {for (final g in await allGroups()) g.id: g.name};
+    final settled = await settledRecords();
+    final sharedCounts = <String, int>{};
+    final latestTitles = <String, String>{};
+    final latestDates = <String, DateTime>{};
+    for (final rec in settled) {
+      if (rec.live || !rec.nets.containsKey(myId)) continue;
+      final gid = rec.groupId ?? '';
+      for (final other in rec.nets.keys) {
+        if (other == myId) continue;
+        final allKey = '$other|';
+        sharedCounts[allKey] = (sharedCounts[allKey] ?? 0) + 1;
+        if (gid.isNotEmpty) {
+          final gKey = '$other|$gid';
+          sharedCounts[gKey] = (sharedCounts[gKey] ?? 0) + 1;
+        }
+        final prev = latestDates[other];
+        if (prev == null || rec.startedAt.isAfter(prev)) {
+          latestDates[other] = rec.startedAt;
+          latestTitles[other] = rec.title;
+        }
+      }
+    }
     final rows = await db.query('pair_balances');
+    final nameOthers = <String, Set<String>>{};
+    for (final r in rows) {
+      final a = r['player_a'] as String;
+      final b = r['player_b'] as String;
+      if (a != myId && b != myId) continue;
+      final other = a == myId ? b : a;
+      final name = players[other] ?? other;
+      nameOthers.putIfAbsent(name, () => <String>{}).add(other);
+    }
     final out = <LedgerRow>[];
     for (final r in rows) {
       final a = r['player_a'] as String;
@@ -2327,14 +2600,24 @@ WHERE w.session_id = ?
       final netStored = (r['net_amount'] as num).toDouble();
       final netFromMyView = a == myId ? netStored : -netStored;
       final gid = r['group_id'] as String;
+      final baseName = players[other] ?? other;
+      final dup = (nameOthers[baseName]?.length ?? 0) > 1;
+      final title = latestTitles[other];
+      final displayName = dup
+          ? (title != null && title.isNotEmpty
+              ? '$baseName（$title）'
+              : '$baseName（${other.length > 6 ? other.substring(0, 6) : other}）')
+          : baseName;
+      final storedGames = r['games_count'] as int;
+      final actualGames = sharedCounts['$other|$gid'] ?? storedGames;
       out.add(
         LedgerRow(
           otherId: other,
-          otherName: players[other] ?? other,
+          otherName: displayName,
           groupId: gid,
           groupLabel: gid.isEmpty ? '全部圈子合計' : (groups[gid] ?? '已刪除圈子'),
           netFromMyView: netFromMyView,
-          gamesCount: r['games_count'] as int,
+          gamesCount: actualGames > storedGames ? actualGames : storedGames,
           hu: r['hu_count'] as int,
           chong: r['chong_count'] as int,
           zimo: r['zimo_count'] as int,

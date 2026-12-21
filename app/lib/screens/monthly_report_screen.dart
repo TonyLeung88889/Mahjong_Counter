@@ -1,10 +1,7 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 
 import '../data/game_repository.dart';
-import '../platform/save_file.dart';
+import '../widgets/csv_export_sheet.dart';
 import '../stats/csv_export.dart';
 import '../stats/session_stats.dart';
 import '../theme.dart';
@@ -45,12 +42,12 @@ class MonthlyReportScreen extends StatelessWidget {
     if (m == null) return;
     final csv = monthSessionsToCsv(meId, records, year: period.year, month: m);
     final name = '麻雀月報-${period.year}-${m.toString().padLeft(2, '0')}.csv';
-    await saveDownloadedFile(name, Uint8List.fromList(utf8.encode(csv)));
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已匯出 $name')),
-      );
-    }
+    await exportCsvWithPreview(
+      context,
+      filename: name,
+      csv: csv,
+      toastLabel: '已匯出 $name',
+    );
   }
 
   @override

@@ -76,41 +76,36 @@ class MahjongCrossGrid extends StatelessWidget {
         final maxW = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width - 24;
-        // 頂部／底部卡片寬度：窄屏取 62%（保留十字視覺留白又夠位放長人名與大額數字）
-        final capWidth = (maxW * 0.62).clamp(160.0, 260.0);
-        // 中間列寬比例：左 5 : 中 3.4 : 右 5（確保窄屏下左右卡片仍寬敞）
+        final sideGap = gap * 0.75;
+        final centerW = (maxW * 0.22).clamp(64.0, 110.0);
+        final sideAvail = ((maxW - centerW - sideGap * 2) / 2)
+            .clamp(0.0, double.infinity);
+        // 四個座位格統一相同寬度，並各自於可用空間內置中。
+        final seatWidth = sideAvail.clamp(0.0, 240.0);
+
+        Widget seatBox(Widget child) => Center(
+              child: SizedBox(width: seatWidth, child: child),
+            );
+
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: capWidth),
-                child: SizedBox(width: capWidth, child: topSeat),
-              ),
-            ),
+            seatBox(topSeat),
             SizedBox(height: gap),
             IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(flex: 5, child: leftSeat),
-                  SizedBox(width: gap * 0.75),
-                  Expanded(
-                    flex: 3,
-                    child: Center(child: center),
-                  ),
-                  SizedBox(width: gap * 0.75),
-                  Expanded(flex: 5, child: rightSeat),
+                  Expanded(child: seatBox(leftSeat)),
+                  SizedBox(width: sideGap),
+                  SizedBox(width: centerW, child: Center(child: center)),
+                  SizedBox(width: sideGap),
+                  Expanded(child: seatBox(rightSeat)),
                 ],
               ),
             ),
             SizedBox(height: gap),
-            Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: capWidth),
-                child: SizedBox(width: capWidth, child: bottomSeat),
-              ),
-            ),
+            seatBox(bottomSeat),
           ],
         );
       },

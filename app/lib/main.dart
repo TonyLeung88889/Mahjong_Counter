@@ -310,6 +310,7 @@ class MahjongApp extends StatelessWidget {
       title: '麻雀發燒友',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      scrollBehavior: const _AppScrollBehavior(),
       navigatorKey: navigatorKey,
       home: PushEntry(
         push: push,
@@ -396,4 +397,14 @@ class _PushEntryState extends State<PushEntry> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        ...super.dragDevices,
+        PointerDeviceKind.mouse,
+      };
 }

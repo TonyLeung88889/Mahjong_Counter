@@ -5,9 +5,12 @@ import '../data/game_repository.dart';
 import '../data/models.dart';
 import '../net/api_client.dart';
 import '../roster/candidates.dart';
+import '../stats/csv_export.dart';
 import '../stats/session_stats.dart';
 import '../sync/sync_service.dart';
+import '../widgets/csv_export_sheet.dart';
 import '../widgets/format.dart';
+import 'friend_profile_screen.dart';
 
 class LedgerScreen extends StatefulWidget {
   const LedgerScreen({super.key, required this.repo, this.api});
@@ -22,6 +25,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
   List<Player> _players = [];
   String? _me;
   List<LedgerRow> _rows = [];
+  List<SessionRecord> _records = [];
   bool _loading = true;
 
   bool get _loggedIn => widget.api?.me != null;
@@ -61,9 +65,11 @@ class _LedgerScreenState extends State<LedgerScreen> {
   Future<void> _loadLocalLedger() async {
     if (_me == null) return;
     final rows = await widget.repo.ledgerFor(_me!);
+    final records = await widget.repo.settledRecords();
     if (!mounted) return;
     setState(() {
       _rows = rows;
+      _records = records;
       _loading = false;
     });
   }
@@ -87,14 +93,34 @@ class _LedgerScreenState extends State<LedgerScreen> {
     setState(() {
       _me = my.meId;
       _rows = rows;
+      _records = my.records;
       _loading = false;
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final csvFriends = _me == null
+        ? const <FriendBalance>[]
+        : friendBalances(_me!, _records);
     return Scaffold(
-      appBar: AppBar(title: const Text('好友對帳')),
+      appBar: AppBar(
+        title: const Text('好友對帳'),
+        actions: [
+          if (!_loading && csvFriends.isNotEmpty)
+            IconButton(
+              key: const Key('export-friends-csv-ledger'),
+              tooltip: '匯出好友 CSV',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: () => exportCsvWithPreview(
+                context,
+                filename: '麻雀好友輸贏.csv',
+                csv: friendBalancesToCsv(csvFriends),
+                toastLabel: '已匯出好友 CSV',
+              ),
+            ),
+        ],
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -133,20 +159,42 @@ class _LedgerScreenState extends State<LedgerScreen> {
                   for (final r in _rows)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
+                      onTap: widget.api == null
+                          ? null
+                          : () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => FriendProfileScreen(
+                                    repo: widget.repo,
+                                    api: widget.api!,
+                                    otherId: r.otherId,
+                                    name: r.otherName,
+                                  ),
+                                ),
+                              );
+                              await _loadPlayers();
+                            },
                       title: Text(r.otherName),
                       subtitle: Text(
                         '${r.groupLabel}  ·  ${r.gamesCount} 場  ·  糊${r.hu} 銃${r.chong} 摸${r.zimo}',
                       ),
-                      trailing: Text(
-                        r.netFromMyView >= 0
-                            ? '佢輸你 \$${moneyAbs(r.netFromMyView)}'
-                            : '佢贏你 \$${moneyAbs(r.netFromMyView)}',
-                        style: TextStyle(
-                          color: r.netFromMyView >= 0
-                              ? const Color(0xFF1B7A4A)
-                              : const Color(0xFFB42318),
-                          fontWeight: FontWeight.w600,
-                        ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            r.netFromMyView >= 0
+                                ? '佢輸你 \$${moneyAbs(r.netFromMyView)}'
+                                : '佢贏你 \$${moneyAbs(r.netFromMyView)}',
+                            style: TextStyle(
+                              color: r.netFromMyView >= 0
+                                  ? const Color(0xFF1B7A4A)
+                                  : const Color(0xFFB42318),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (widget.api != null)
+                            const Icon(Icons.chevron_right, size: 18),
+                        ],
                       ),
                     ),
               ],
@@ -163,6 +211,8 @@ List<LedgerRow> buildLedgerRowsFromRecords({
   Map<String, String> playerNames = const {},
 }) {
   final buckets = <String, _LedgerAcc>{};
+  final latestTitles = <String, String>{};
+  final latestDates = <String, DateTime>{};
 
   void addFlow({
     required String otherId,
@@ -205,13 +255,29 @@ List<LedgerRow> buildLedgerRowsFromRecords({
         ? ''
         : (groupNames[gid] ?? r.groupName ?? '已刪除圈子');
 
+    final deltaByOther = <String, double>{};
     for (final t in transfers) {
       if (t.fromId != myId && t.toId != myId) continue;
       final otherId = t.fromId == myId ? t.toId : t.fromId;
       final delta =
           t.toId == myId ? t.amount.toDouble() : -t.amount.toDouble();
+      deltaByOther[otherId] = (deltaByOther[otherId] ?? 0) + delta;
+    }
+
+    final participants = <String>{
+      ...r.nets.keys,
+      ...deltaByOther.keys,
+    }..remove(myId);
+
+    for (final otherId in participants) {
+      final delta = deltaByOther[otherId] ?? 0.0;
       final otherName = r.names[otherId] ?? playerNames[otherId] ?? otherId;
       final otherCounts = r.counts[otherId];
+      final prevDate = latestDates[otherId];
+      if (prevDate == null || r.startedAt.isAfter(prevDate)) {
+        latestDates[otherId] = r.startedAt;
+        latestTitles[otherId] = r.title;
+      }
 
       addFlow(
         otherId: otherId,
@@ -236,19 +302,33 @@ List<LedgerRow> buildLedgerRowsFromRecords({
     }
   }
 
+  final nameOthers = <String, Set<String>>{};
+  for (final a in buckets.values) {
+    nameOthers.putIfAbsent(a.otherName, () => <String>{}).add(a.otherId);
+  }
+
   final out = [
     for (final a in buckets.values)
-      LedgerRow(
-        otherId: a.otherId,
-        otherName: a.otherName,
-        groupId: a.groupId,
-        groupLabel: a.groupLabel,
-        netFromMyView: a.net,
-        gamesCount: a.sessions.length,
-        hu: a.hu,
-        chong: a.chong,
-        zimo: a.zimo,
-      ),
+      () {
+        final dup = (nameOthers[a.otherName]?.length ?? 0) > 1;
+        final title = latestTitles[a.otherId];
+        final displayName = dup
+            ? (title != null && title.isNotEmpty
+                ? '${a.otherName}（$title）'
+                : '${a.otherName}（${a.otherId.length > 6 ? a.otherId.substring(0, 6) : a.otherId}）')
+            : a.otherName;
+        return LedgerRow(
+          otherId: a.otherId,
+          otherName: displayName,
+          groupId: a.groupId,
+          groupLabel: a.groupLabel,
+          netFromMyView: a.net,
+          gamesCount: a.sessions.length,
+          hu: a.hu,
+          chong: a.chong,
+          zimo: a.zimo,
+        );
+      }(),
   ]..sort((x, y) => y.netFromMyView.abs().compareTo(x.netFromMyView.abs()));
   return out;
 }

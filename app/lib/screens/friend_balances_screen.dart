@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../data/game_repository.dart';
 import '../net/api_client.dart';
+import '../widgets/csv_export_sheet.dart';
+import '../stats/csv_export.dart';
 import '../stats/session_stats.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
@@ -69,7 +71,23 @@ class _FriendBalancesScreenState extends State<FriendBalancesScreen> {
     final won = _rows.where((r) => r.net > 0).fold<num>(0, (s, r) => s + r.net);
     return Scaffold(
       backgroundColor: AppColors.paper,
-      appBar: AppBar(title: const Text('同朋友嘅輸贏')),
+      appBar: AppBar(
+        title: const Text('同朋友嘅輸贏'),
+        actions: [
+          if (!_loading && _rows.isNotEmpty)
+            IconButton(
+              key: const Key('export-friends-csv'),
+              tooltip: '匯出好友 CSV',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: () => exportCsvWithPreview(
+                context,
+                filename: '麻雀好友輸贏.csv',
+                csv: friendBalancesToCsv(_rows),
+                toastLabel: '已匯出好友 CSV',
+              ),
+            ),
+        ],
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -99,51 +117,61 @@ class _FriendBalancesScreenState extends State<FriendBalancesScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  for (final r in _rows)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: PaperCard(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => FriendProfileScreen(
-                                repo: widget.repo,
-                                api: widget.api,
-                                otherId: r.otherId,
-                                name: r.name,
-                              ),
+                  ...(() {
+                    final nameCounts = <String, int>{};
+                    for (final row in _rows) {
+                      nameCounts[row.name] = (nameCounts[row.name] ?? 0) + 1;
+                    }
+                    return [
+                      for (final r in _rows)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: PaperCard(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
                             ),
-                          );
-                          await _load();
-                        },
-                        child: Row(
-                          children: [
-                            PlayerAvatar(
-                              name: r.name,
-                              bytes: _avatars[r.otherId],
-                              size: 44,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    r.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 16,
-                                    ),
+                            onTap: () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => FriendProfileScreen(
+                                    repo: widget.repo,
+                                    api: widget.api,
+                                    otherId: r.otherId,
+                                    name: r.name,
                                   ),
-                                  Text(
-                                    '一齊打咗 ${r.games} 場'
-                                    '${r.lastPlayed == null ? '' : ' · 最近 ${fmtDate(r.lastPlayed!)}'}',
+                                ),
+                              );
+                              await _load();
+                            },
+                            child: Row(
+                              children: [
+                                PlayerAvatar(
+                                  name: r.name,
+                                  bytes: _avatars[r.otherId],
+                                  size: 44,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (nameCounts[r.name] ?? 0) > 1 &&
+                                                r.latestSessionTitle != null
+                                            ? '${r.name}（${r.latestSessionTitle}）'
+                                            : r.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                      Text(
+                                        '已找數 · 一齊打咗 ${r.games} 場'
+                                        '${r.lastPlayed == null ? '' : ' · 最近 ${fmtDate(r.lastPlayed!)}'}',
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
@@ -182,6 +210,8 @@ class _FriendBalancesScreenState extends State<FriendBalancesScreen> {
                         ),
                       ),
                     ),
+                    ];
+                  })(),
                 ],
               ],
             ),

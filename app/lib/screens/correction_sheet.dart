@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:scoring/scoring.dart';
 
 import '../net/api_client.dart';
@@ -128,7 +129,8 @@ class _CorrectionSheetState extends State<_CorrectionSheet> {
   Map<String, dynamic> _buildProposed() {
     final nets = <String, int>{};
     for (final e in _netCtrls.entries) {
-      nets[e.key] = int.tryParse(e.value.text.trim()) ?? 0;
+      final cleaned = e.value.text.trim().replaceAll(RegExp(r'[\$,\s]'), '');
+      nets[e.key] = int.tryParse(cleaned) ?? 0;
     }
     final sum = nets.values.fold<int>(0, (a, b) => a + b);
     if (sum != 0) {
@@ -299,6 +301,9 @@ class _CorrectionSheetState extends State<_CorrectionSheet> {
                     keyboardType: const TextInputType.numberWithOptions(
                       signed: true,
                     ),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[-+0-9]')),
+                    ],
                     decoration: InputDecoration(
                       labelText: p.name,
                       prefixText: '\$',

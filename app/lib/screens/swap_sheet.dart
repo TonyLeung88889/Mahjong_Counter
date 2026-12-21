@@ -8,10 +8,11 @@ import '../roster/candidates.dart';
 import '../roster/ranking.dart';
 import '../roster/seats.dart';
 import '../state/game_controller.dart';
+import '../theme.dart';
 import '../widgets/avatar.dart';
 import '../widgets/player_picker.dart';
 
-/// 換人：揀邊個位走，再由好友／舊玩家揀或者打新名。
+/// 換人：揀邊個位走，再由候補隊列／好友／舊玩家一點即換，或者打新名。
 Future<void> showSwapSheet(
   BuildContext context,
   GameController game, {
@@ -44,6 +45,7 @@ class _SwapSheetState extends State<_SwapSheet> {
   String? _filter;
   Map<String, Uint8List> _avatars = {};
   String? _error;
+  bool _swapping = false;
   late final _loader = CandidateLoader(widget.game.repo, widget.game.api);
 
   @override
@@ -82,12 +84,14 @@ class _SwapSheetState extends State<_SwapSheet> {
     final leaving = _seat == null
         ? const <Candidate>[]
         : [roster.candidateFor(players[_seat!].id, players[_seat!].name)];
-    // 同名嘅都當已坐（避免打咗名嘅臨時玩家重複）
     final names = players.map((p) => p.name).toSet();
+    final benchIds = {for (final b in widget.game.quickSwapBench) b.id};
     return rankCandidates(
       candidates: [
         for (final c in roster.candidates)
-          if (!names.contains(c.name)) c,
+          if (!names.contains(c.name) &&
+              (c.playerId == null || !benchIds.contains(c.playerId)))
+            c,
       ],
       seated: staying,
       exclude: leaving,
@@ -100,6 +104,67 @@ class _SwapSheetState extends State<_SwapSheet> {
     );
   }
 
+  /// 兩擊換人：已鎖定座位時，點選任何候補／候選人即刻完成換人並關閉面板。
+  Future<void> _swapWithPlayer(Player incoming, {String? accountId}) async {
+    final seat = _seat;
+    if (seat == null || _swapping) {
+      setState(() => _error = '請先揀邊個位換人');
+      return;
+    }
+    setState(() {
+      _swapping = true;
+      _error = null;
+    });
+    final ok = await widget.game.swap(seat, incoming, accountId: accountId);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context);
+    } else {
+      setState(() {
+        _swapping = false;
+        _error = widget.game.error;
+      });
+    }
+  }
+
+  Future<void> _pickCandidate(Candidate c) async {
+    if (c.busy) {
+      setState(() => _error = '${c.name} $busyLabel');
+      return;
+    }
+    final seat = _seat;
+    if (seat == null) {
+      setState(() {
+        _picked = c;
+        _name.text = c.name;
+        _error = null;
+      });
+      return;
+    }
+    // 同一帳號／同一人唔可以重複入座
+    final roster = _roster;
+    for (var i = 0; i < widget.game.players.length; i++) {
+      if (i == seat) continue;
+      final seated = roster?.candidateFor(
+        widget.game.players[i].id,
+        widget.game.players[i].name,
+      );
+      if (seated != null && seated.sameAs(c)) {
+        setState(() => _error = '${c.name} 唔可以坐兩個位');
+        return;
+      }
+      if (c.playerId != null && widget.game.players[i].id == c.playerId) {
+        setState(() => _error = '${c.name} 唔可以坐兩個位');
+        return;
+      }
+    }
+    final incoming = Player(
+      id: c.playerId ?? widget.game.repo.newId(),
+      name: c.name,
+    );
+    await _swapWithPlayer(incoming, accountId: c.accountId);
+  }
+
   Future<void> _confirm() async {
     final seat = _seat;
     final typed = _name.text.trim();
@@ -110,41 +175,16 @@ class _SwapSheetState extends State<_SwapSheet> {
     if (_picked == null && widget.game.players.any((p) => p.name == typed)) {
       return setState(() => _error = '$typed 已經坐咗喺枱');
     }
-    // 打咗舊玩家個名就沿用舊玩家。
     final c = _picked ??
         _candidates
             .where((c) => c.playerId != null && c.name == typed)
             .firstOrNull;
-    if (c != null && c.busy) {
-      return setState(() => _error = '${c.name} $busyLabel');
-    }
-    // 同一帳號／同一人唔可以重複入座（德州／麻雀一樣）。
     if (c != null) {
-      final roster = _roster;
-      for (var i = 0; i < widget.game.players.length; i++) {
-        if (i == seat) continue;
-        final seated = roster?.candidateFor(
-          widget.game.players[i].id,
-          widget.game.players[i].name,
-        );
-        if (seated != null && seated.sameAs(c)) {
-          return setState(() => _error = '${c.name} 唔可以坐兩個位');
-        }
-        if (c.playerId != null && widget.game.players[i].id == c.playerId) {
-          return setState(() => _error = '${c.name} 唔可以坐兩個位');
-        }
-      }
+      await _pickCandidate(c);
+      return;
     }
-    final Player incoming = c == null
-        ? Player(id: widget.game.repo.newId(), name: typed)
-        : Player(id: c.playerId ?? widget.game.repo.newId(), name: c.name);
-    final ok = await widget.game.swap(seat, incoming, accountId: c?.accountId);
-    if (!mounted) return;
-    if (ok) {
-      Navigator.pop(context);
-    } else {
-      setState(() => _error = widget.game.error);
-    }
+    final incoming = Player(id: widget.game.repo.newId(), name: typed);
+    await _swapWithPlayer(incoming);
   }
 
   @override
@@ -152,6 +192,7 @@ class _SwapSheetState extends State<_SwapSheet> {
     final game = widget.game;
     final players = game.players;
     final out = _seat == null ? null : players[_seat!];
+    final bench = game.quickSwapBench;
     return Padding(
       padding: EdgeInsets.only(
         left: 20,
@@ -163,7 +204,26 @@ class _SwapSheetState extends State<_SwapSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('換人', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    out != null
+                        ? '換人 · ${seatWind(_seat!)} ${out.name}'
+                        : '換人',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                if (out != null)
+                  Text(
+                    '點選即可即刻換入',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppColors.felt,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 12),
             Text('1. 邊個走', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 6),
@@ -184,8 +244,43 @@ class _SwapSheetState extends State<_SwapSheet> {
                   ),
               ],
             ),
+            if (bench.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(
+                '2. 候補／排隊中（點一下即換）',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < bench.length; i++)
+                    ActionChip(
+                      key: Key('swap-bench-${bench[i].id}'),
+                      avatar: PlayerAvatar(
+                        name: bench[i].name,
+                        bytes: game.avatars[bench[i].id],
+                        size: 24,
+                      ),
+                      label: Text(
+                        i == 0 && game.paomaRotation?.enabled == true
+                            ? '${bench[i].name}（等最耐）'
+                            : bench[i].name,
+                      ),
+                      backgroundColor: i == 0 ? AppColors.goldSoft : null,
+                      onPressed: _swapping
+                          ? null
+                          : () => _swapWithPlayer(bench[i]),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 14),
-            Text('2. 邊個入', style: Theme.of(context).textTheme.titleSmall),
+            Text(
+              bench.isNotEmpty ? '或者由好友／舊玩家揀' : '2. 邊個入（點一下即換）',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
             const SizedBox(height: 6),
             PickerFilterBar(
               groups: _roster?.groups ?? const [],
@@ -198,11 +293,7 @@ class _SwapSheetState extends State<_SwapSheet> {
               sections: _sections(),
               avatars: _avatars,
               selected: _picked,
-              onPick: (c) => setState(() {
-                _picked = c;
-                _name.text = c.name;
-                _error = null;
-              }),
+              onPick: _pickCandidate,
             ),
             const SizedBox(height: 8),
             TextField(
@@ -241,7 +332,7 @@ class _SwapSheetState extends State<_SwapSheet> {
               ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _confirm,
+              onPressed: _swapping ? null : _confirm,
               icon: const Icon(Icons.swap_horiz),
               label: const Text('確認換人'),
             ),

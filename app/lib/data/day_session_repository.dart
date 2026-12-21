@@ -45,12 +45,17 @@ class DaySessionRepository {
   }) async {
     final cleanGroupId = sanitizeGroupId(groupId);
     final seenIds = <String>{};
+    final seenNames = <String>{};
     final cleanPlayers = <Player>[];
     for (final p in players) {
       if (!seenIds.add(p.id)) {
         throw ArgumentError('全日局名單有重複玩家 id：${p.id}');
       }
-      final clean = Player(id: p.id, name: sanitizePlayerName(p.name));
+      final cleanName = sanitizePlayerName(p.name);
+      if (!seenNames.add(cleanName.toLowerCase())) {
+        throw ArgumentError('全日局名單有重複玩家名稱：$cleanName');
+      }
+      final clean = Player(id: p.id, name: cleanName);
       cleanPlayers.add(clean);
       await _gameRepo.upsertPlayer(clean);
       if (cleanGroupId != null) {
@@ -147,6 +152,78 @@ class DaySessionRepository {
       players: seatedPlayers,
       groupId: sanitizeGroupId(day.groupId),
       rules: rules,
+    );
+    await linkGame(day.id, session.id);
+    return session;
+  }
+
+  /// 臨時加人至進行中嘅全日局名單（自動去重並同步圈子成員）。
+  Future<DaySession?> addPlayerToDay(
+    String daySessionId,
+    Player player,
+  ) async {
+    final day = await load(daySessionId);
+    if (day == null) return null;
+    final clean = Player(id: player.id, name: sanitizePlayerName(player.name));
+    if (day.players.any((p) => p.id == clean.id)) {
+      return day;
+    }
+    final lower = clean.name.trim().toLowerCase();
+    if (day.players.any((p) => p.name.trim().toLowerCase() == lower)) {
+      throw ArgumentError('全日局名單已經有「${clean.name}」，唔可以重複加入');
+    }
+    await _gameRepo.upsertPlayer(clean);
+    final cleanGroupId = sanitizeGroupId(day.groupId);
+    if (cleanGroupId != null) {
+      await _gameRepo.addMember(cleanGroupId, clean.id);
+    }
+    final nextPlayers = [...day.players, clean];
+    await _db.update(
+      'day_sessions',
+      {
+        'players_json': jsonEncode([
+          for (final p in nextPlayers) {'id': p.id, 'name': p.name},
+        ]),
+      },
+      where: 'id = ?',
+      whereArgs: [daySessionId],
+    );
+    return load(daySessionId);
+  }
+
+  /// 在全日局內直接補錄一場過往／快速結果（支援清章／跑馬仔／德州撲克），
+  /// 自動繼承全日局圈子與日期，並關聯至全日局合計找數。
+  Future<GameSession> recordDirectGameInDay({
+    required DaySession day,
+    required GameMode mode,
+    required List<Player> players,
+    required Map<String, int> nets,
+    required DateTime date,
+    String? titleOverride,
+    RuleSet? rulesOverride,
+  }) async {
+    for (final p in players) {
+      if (!day.players.any((x) => x.id == p.id)) {
+        await addPlayerToDay(day.id, p);
+      }
+    }
+    final modeName = switch (mode) {
+      GameMode.hongKong => '清章',
+      GameMode.paoma => '跑馬仔',
+      GameMode.poker => '德州撲克',
+    };
+    final nextNum = day.games.length + 1;
+    final title = sanitizeTitle(
+      titleOverride ?? '${day.title} · 第$nextNum場（$modeName補錄）',
+    );
+    final session = await _gameRepo.createDirectSettledSession(
+      title: title,
+      players: players,
+      nets: nets,
+      mode: mode,
+      date: date,
+      groupId: sanitizeGroupId(day.groupId),
+      rulesOverride: rulesOverride ?? day.defaultRulesFor(mode),
     );
     await linkGame(day.id, session.id);
     return session;

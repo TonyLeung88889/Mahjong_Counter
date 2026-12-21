@@ -21,6 +21,7 @@ import '../widgets/play_style_card.dart';
 import '../widgets/rules_preset_picker.dart';
 import '../widgets/sync_status.dart';
 import '../widgets/technical_analysis_view.dart';
+import 'direct_result_entry_screen.dart';
 import 'poker_table_screen.dart';
 import 'table_screen.dart';
 import 'technical_analysis_screen.dart';
@@ -201,12 +202,20 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     }
 
     List<Player> seated;
+    List<Player> bench = const [];
+    var enablePaomaRotation = false;
     if (mode == GameMode.poker) {
-      seated = day.players.take(9).toList();
+      seated = day.players.take(12).toList();
+      bench = day.players.skip(12).toList();
     } else {
-      final picked = await _pickMahjongSeats(day);
+      final picked = await _pickMahjongSeats(
+        day,
+        isPaoma: mode == GameMode.paoma,
+      );
       if (picked == null) return;
-      seated = picked;
+      seated = picked.$1;
+      bench = picked.$2;
+      enablePaomaRotation = picked.$3;
     }
 
     setState(() => _busy = true);
@@ -226,12 +235,25 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     }
     if (!mounted) return;
     final ctrl = GameController(session, widget.gameRepo, api: widget.api);
+    ctrl.benchPlayers = bench;
+    if (mode == GameMode.paoma && (enablePaomaRotation || bench.isNotEmpty)) {
+      await ctrl.ensurePaomaRotation(
+        initialBench: bench,
+        enabled: enablePaomaRotation,
+      );
+    }
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeCtx) => GameScope(
           controller: ctrl,
           child: mode == GameMode.poker
-              ? PokerTableScreen(onExit: () => Navigator.of(routeCtx).pop())
+              ? PokerTableScreen(
+                  onExit: () => Navigator.of(routeCtx).pop(),
+                  dayId: day.id,
+                  dayRepo: widget.dayRepo,
+                  dayBench: bench,
+                )
               : TableScreen(
                   onExit: () => Navigator.of(routeCtx).pop(),
                   onDeleted: () => Navigator.of(routeCtx).pop(),
@@ -243,11 +265,15 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     await _reload();
   }
 
-  Future<List<Player>?> _pickMahjongSeats(DaySession day) async {
+  Future<(List<Player>, List<Player>, bool)?> _pickMahjongSeats(
+    DaySession day, {
+    bool isPaoma = false,
+  }) async {
     final order = List<Player>.of(day.players.take(4));
     final bench = List<Player>.of(day.players.skip(4));
+    var enableRotation = isPaoma && bench.isNotEmpty;
     int? selectedIdx;
-    return showDialog<List<Player>>(
+    return showDialog<(List<Player>, List<Player>, bool)>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
@@ -311,6 +337,24 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                           ),
                       ],
                     ),
+                    if (isPaoma) ...[
+                      const SizedBox(height: 10),
+                      SwitchListTile(
+                        key: const Key('paoma-auto-rotate-switch'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text(
+                          '啟用跑馬仔自動輪換',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: const Text(
+                          '食糊者自動落場，由排隊最久未玩嘅候補補上（雙響按近莊家優先）',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                        value: enableRotation,
+                        onChanged: (v) => setDlg(() => enableRotation = v),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -322,13 +366,194 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(order),
+              onPressed: () => Navigator.of(ctx).pop((order, bench, enableRotation)),
               child: const Text('開枱'),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _addTempPlayer() async {
+    final day = _day;
+    if (day == null || day.isSettled) return;
+    final existingIds = {for (final p in day.players) p.id};
+    final existingNames = {
+      for (final p in day.players) p.name.trim().toLowerCase(),
+    };
+    final allLocal = await widget.gameRepo.allPlayers();
+    if (!mounted) return;
+    final seenSuggestionNames = <String>{};
+    final suggestions = <Player>[];
+    for (final p in allLocal) {
+      final lower = p.name.trim().toLowerCase();
+      if (lower.isEmpty) continue;
+      if (existingIds.contains(p.id) || existingNames.contains(lower)) continue;
+      if (!seenSuggestionNames.add(lower)) continue;
+      suggestions.add(p);
+    }
+    final nameCtrl = TextEditingController();
+    Player? pickedExisting;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final clean = sanitizePlayerName(nameCtrl.text);
+          final lower = clean.toLowerCase();
+          final isDup = (clean.isNotEmpty && existingNames.contains(lower)) ||
+              (pickedExisting != null &&
+                  existingIds.contains(pickedExisting!.id));
+          final dupMessage = isDup
+              ? '「$clean」已經喺全日局名單入面，唔可以重複加入'
+              : null;
+          final canSubmit = clean.isNotEmpty && dupMessage == null;
+          return AlertDialog(
+            title: const Text('臨時加入全日局牌友'),
+            content: SizedBox(
+              width: 320,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (suggestions.isNotEmpty) ...[
+                      const Text(
+                        '快速揀選已儲存牌友：',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final p in suggestions.take(12))
+                            ChoiceChip(
+                              label: Text(p.name),
+                              selected: pickedExisting?.id == p.id,
+                              onSelected: (_) => setDlg(() {
+                                pickedExisting = p;
+                                nameCtrl.text = p.name;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    TextField(
+                      key: const Key('day-add-player-name'),
+                      controller: nameCtrl,
+                      autofocus: suggestions.isEmpty,
+                      decoration: const InputDecoration(
+                        labelText: '新牌友名稱',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (v) {
+                        setDlg(() {
+                          if (pickedExisting != null &&
+                              pickedExisting!.name != v.trim()) {
+                            pickedExisting = null;
+                          }
+                        });
+                      },
+                    ),
+                    if (dupMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: const Key('day-add-player-dup-warning'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x1AB42318),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFB42318)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              size: 16,
+                              color: Color(0xFFB42318),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                dupMessage,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFB42318),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const Key('day-add-player-confirm'),
+                onPressed: canSubmit ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('加入'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final rawName = sanitizePlayerName(nameCtrl.text);
+    nameCtrl.dispose();
+    if (ok != true || rawName.isEmpty) return;
+    if (existingNames.contains(rawName.toLowerCase())) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('「$rawName」已經喺全日局名單入面，唔可以重複加入')),
+      );
+      return;
+    }
+    final player = pickedExisting ?? await widget.gameRepo.findOrCreatePlayer(rawName);
+    try {
+      await widget.dayRepo.addPlayerToDay(day.id, player);
+    } on ArgumentError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${e.message ?? '唔可以重複加入同一玩家'}')),
+      );
+      return;
+    }
+    await _reload();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已臨時加入 ${player.name} 到全日局名單')),
+    );
+  }
+
+  Future<void> _openDirectEntry() async {
+    final day = _day;
+    if (day == null || day.isSettled) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DirectResultEntryScreen(
+          gameRepo: widget.gameRepo,
+          api: widget.api,
+          day: day,
+          dayRepo: widget.dayRepo,
+        ),
+      ),
+    );
+    _kickSync();
+    await _reload();
   }
 
   /// 將單場 [GameSession] 轉成 [SessionRecord]，用嚟計個人 Profile 風格分析（[PlayStyleCard]）。
@@ -457,13 +682,30 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
   Future<void> _openGame(GameSession session) async {
     final full = await widget.gameRepo.loadSession(session.id);
     if (full == null || !mounted) return;
+    final day = _day;
     final ctrl = GameController(full, widget.gameRepo, api: widget.api);
+    final bench = day == null
+        ? const <Player>[]
+        : [
+            for (final p in day.players)
+              if (!full.players.any((s) => s.id == p.id)) p,
+          ];
+    ctrl.benchPlayers = bench;
+    if (full.rules.isPaoma) {
+      await ctrl.ensurePaomaRotation(initialBench: bench);
+    }
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeCtx) => GameScope(
           controller: ctrl,
           child: full.rules.isPoker
-              ? PokerTableScreen(onExit: () => Navigator.of(routeCtx).pop())
+              ? PokerTableScreen(
+                  onExit: () => Navigator.of(routeCtx).pop(),
+                  dayId: day?.id,
+                  dayRepo: widget.dayRepo,
+                  dayBench: bench,
+                )
               : TableScreen(
                   onExit: () => Navigator.of(routeCtx).pop(),
                   onDeleted: () => Navigator.of(routeCtx).pop(),
@@ -642,6 +884,18 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                   icon: const Icon(Icons.style),
                   label: const Text('開德州撲克'),
                 ),
+              OutlinedButton.icon(
+                key: const Key('day-direct-entry'),
+                onPressed: _openDirectEntry,
+                icon: const Icon(Icons.edit_note),
+                label: const Text('直接補錄結果'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('day-add-player'),
+                onPressed: _addTempPlayer,
+                icon: const Icon(Icons.person_add_alt_1),
+                label: Text('臨時加人（${day.players.length}人）'),
+              ),
             ],
           ),
           const SizedBox(height: 12),

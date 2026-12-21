@@ -86,25 +86,37 @@ Handler webAppHandler(Directory root) {
       }
     }
     final stat = file.statSync();
+    final ext = p.extension(file.path).toLowerCase();
+    final noStore = !rel.startsWith('canvaskit/') &&
+        const {'.html', '.js', '.mjs', '.json'}.contains(ext);
     final modified = HttpDate.format(stat.modified.toUtc());
     final headers = {
       ...webSecurityHeaders,
-      'content-type': _mime[p.extension(file.path).toLowerCase()] ??
-          'application/octet-stream',
-      'cache-control': 'no-cache',
-      'last-modified': modified,
+      'content-type': _mime[ext] ?? 'application/octet-stream',
+      if (noStore) ...{
+        'cache-control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'pragma': 'no-cache',
+        'expires': '0',
+      } else ...{
+        'cache-control': 'no-cache',
+        'last-modified': modified,
+      },
     };
-    final since = request.headers['if-modified-since'];
-    if (since != null) {
-      try {
-        final t = HttpDate.parse(since);
-        if (!stat.modified.toUtc().isAfter(t.add(const Duration(seconds: 1)))) {
-          return Response.notModified(headers: headers);
+    if (!noStore) {
+      final since = request.headers['if-modified-since'];
+      if (since != null) {
+        try {
+          final t = HttpDate.parse(since);
+          if (!stat.modified
+              .toUtc()
+              .isAfter(t.add(const Duration(seconds: 1)))) {
+            return Response.notModified(headers: headers);
+          }
+        } on FormatException {
+          // 唔識讀就當冇
+        } on HttpException {
+          // 同上
         }
-      } on FormatException {
-        // 唔識讀就當冇
-      } on HttpException {
-        // 同上
       }
     }
     headers['content-length'] = '${stat.size}';

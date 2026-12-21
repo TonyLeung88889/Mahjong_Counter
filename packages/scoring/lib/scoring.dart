@@ -6,6 +6,7 @@ export 'src/day_session.dart';
 export 'src/game_stats.dart';
 export 'src/models.dart';
 export 'src/paoma.dart';
+export 'src/paoma_rotation.dart';
 export 'src/poker.dart';
 export 'src/poker_analytics.dart';
 export 'src/rules.dart';

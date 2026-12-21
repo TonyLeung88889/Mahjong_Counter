@@ -115,8 +115,25 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     super.dispose();
   }
 
+  static const _maxPlayers = 12;
+
+  void _setPlayerCount(int count) {
+    final target = count.clamp(4, _maxPlayers);
+    if (target == _nameCtrls.length) return;
+    setState(() {
+      while (_nameCtrls.length < target) {
+        _nameCtrls.add(TextEditingController());
+        _picked.add(null);
+      }
+      while (_nameCtrls.length > target) {
+        _nameCtrls.removeLast().dispose();
+        _picked.removeLast();
+      }
+    });
+  }
+
   void _addPlayer() {
-    if (_nameCtrls.length >= 9) return;
+    if (_nameCtrls.length >= _maxPlayers) return;
     setState(() {
       _nameCtrls.add(TextEditingController());
       _picked.add(null);
@@ -230,7 +247,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     setState(() => _applyRuleForMode(updated));
   }
 
-  /// 一鍵帶入所選圈子成員（保留自己喺首位，最多 9 人；唔會清空其餘已填座位）。
+  /// 一鍵帶入所選圈子成員（保留自己喺首位，最多 12 人；唔會清空其餘已填座位）。
   void _fillFromSelectedGroup() {
     final gid = _groupId;
     final roster = _roster;
@@ -243,7 +260,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       if (roster.groupsOf(c).contains(gid)) {
         members.add(c);
       }
-      if (members.length >= 9) break;
+      if (members.length >= _maxPlayers) break;
     }
     if (members.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -251,7 +268,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       );
       return;
     }
-    final targetCount = members.length.clamp(4, 9);
+    final targetCount = members.length.clamp(4, _maxPlayers);
     setState(() {
       while (_nameCtrls.length < targetCount) {
         _nameCtrls.add(TextEditingController());
@@ -357,21 +374,29 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
       return;
     }
 
+    final usedNames = <String>{
+      for (final ctrl in _nameCtrls)
+        if (sanitizePlayerName(ctrl.text).isNotEmpty)
+          sanitizePlayerName(ctrl.text),
+    };
     final names = <String>[];
     final pickedUsed = <Candidate?>[];
     for (var i = 0; i < _nameCtrls.length; i++) {
-      final clean = sanitizePlayerName(_nameCtrls[i].text);
+      var clean = sanitizePlayerName(_nameCtrls[i].text);
+      Candidate? picked = _picked[i];
       if (clean.isEmpty) {
-        if (i < 4) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('請先填寫或揀選至少 4 位玩家名稱')),
-          );
-          return;
+        var suffix = i + 1;
+        var fallback = '玩家$suffix';
+        while (usedNames.contains(fallback)) {
+          suffix++;
+          fallback = '玩家$suffix';
         }
-        continue;
+        clean = fallback;
+        usedNames.add(clean);
+        picked = null;
       }
       names.add(clean);
-      pickedUsed.add(_picked[i]);
+      pickedUsed.add(picked);
     }
 
     final dup = duplicateSeatError(pickedUsed, names);
@@ -659,19 +684,42 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
             children: [
               Expanded(
                 child: Text(
-                  '全日玩家名單（${_nameCtrls.length}/9 人）',
+                  '全日玩家名單（${_nameCtrls.length}/$_maxPlayers 人，開局後亦可臨時加人）',
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                 ),
               ),
-              if (_nameCtrls.length < 9)
+              if (_nameCtrls.length < _maxPlayers)
                 TextButton.icon(
                   onPressed: _addPlayer,
                   icon: const Icon(Icons.person_add_outlined, size: 18),
                   label: const Text('加人'),
                 ),
             ],
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                const Text(
+                  '參加人數：',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                for (var n = 4; n <= _maxPlayers; n++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      key: ValueKey('day-player-count-$n'),
+                      visualDensity: VisualDensity.compact,
+                      label: Text('$n人'),
+                      selected: _nameCtrls.length == n,
+                      onSelected: (_) => _setPlayerCount(n),
+                    ),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: 6),
           if (_candidates.every((c) => c.self))
@@ -724,6 +772,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
                             labelText: i < 4
                                 ? '預設${mahjongWindNames[i]}位'
                                 : '候補 / 德州位 ${i + 1}',
+                            hintText: '留空將自動命名為「玩家${i + 1}」',
                             border: const OutlineInputBorder(),
                             isDense: true,
                           ),
@@ -749,12 +798,64 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
               ),
             ),
           const SizedBox(height: 16),
-          FilledButton.icon(
-            key: const Key('start-day-session'),
-            onPressed: _saving ? null : _submit,
-            icon: const Icon(Icons.play_arrow),
-            label: Text(_saving ? '建立中…' : '開始全日局'),
-          ),
+          Builder(builder: (_) {
+            final names = <String>[];
+            final picks = <Candidate?>[];
+            for (var i = 0; i < _nameCtrls.length; i++) {
+              final clean = sanitizePlayerName(_nameCtrls[i].text);
+              if (clean.isEmpty) continue;
+              names.add(clean);
+              picks.add(_picked[i]);
+            }
+            final dup = names.length >= 2
+                ? duplicateSeatError(picks, names)
+                : null;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (dup != null) ...[
+                  Container(
+                    key: const Key('day-setup-dup-warning'),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x1AB42318),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFB42318)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 18,
+                          color: Color(0xFFB42318),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            dup,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFB42318),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                FilledButton.icon(
+                  key: const Key('start-day-session'),
+                  onPressed: (_saving || dup != null) ? null : _submit,
+                  icon: const Icon(Icons.play_arrow),
+                  label: Text(_saving ? '建立中…' : '開始全日局'),
+                ),
+              ],
+            );
+          }),
         ],
       ),
     );

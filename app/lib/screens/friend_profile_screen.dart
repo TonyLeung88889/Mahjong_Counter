@@ -65,6 +65,8 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   List<int> _apiPlacements = const [];
   bool _relationBusy = false;
   int _linkGen = 0;
+  String? _linkSyncError;
+  bool _retryingLinkSync = false;
 
   @override
   void initState() {
@@ -115,8 +117,12 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         }
         records = mergeRecords(records, [
           for (final s in res['sessions'] as List)
-            recordFromServer(s as Map<String, dynamic>, byAccount),
-        ]);
+            () {
+              final rec =
+                  recordFromServer(s as Map<String, dynamic>, byAccount);
+              return (!rec.live && rec.settledAt != null) ? rec : null;
+            }(),
+        ].whereType<SessionRecord>());
         final u = res['user'];
         if (u is Map) {
           final un = u['username'] as String?;
@@ -144,8 +150,12 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             if (localId != null) byAccount[accountId] = localId;
             records = mergeRecords(records, [
               for (final s in res['sessions'] as List)
-                recordFromServer(s as Map<String, dynamic>, byAccount),
-            ]);
+                () {
+                  final rec =
+                      recordFromServer(s as Map<String, dynamic>, byAccount);
+                  return (!rec.live && rec.settledAt != null) ? rec : null;
+                }(),
+            ].whereType<SessionRecord>());
           } catch (_) {}
         }
       } catch (_) {}
@@ -160,15 +170,11 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     var friends = const <Candidate>[];
     if (localId != null && accountId == null && widget.api.me != null) {
       try {
-        final linkedAccountIds = accountLinks.values.toSet();
         final cands = await CandidateLoader(repo, widget.api)
             .load(checkBusy: false);
         friends = [
           for (final c in cands)
-            if (c.friend &&
-                c.accountId != null &&
-                !linkedAccountIds.contains(c.accountId))
-              c,
+            if (c.friend && c.accountId != null) c,
         ];
       } catch (_) {}
     }
@@ -359,26 +365,18 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             ),
           if (canEditLocal && widget.api.me != null && _friends.isNotEmpty) ...[
             const SizedBox(height: 8),
-            DropdownButtonFormField<String?>(
-              isExpanded: true,
+            _SearchableLinkField(
               key: ValueKey('link-friend-$_localId'),
-              initialValue: null,
-              decoration: const InputDecoration(
-                labelText: '連結到好友帳號（同步未註冊前戰績）',
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem(
-                    value: null,
-                    child: Text('未連結（純本機玩家）',
-                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+              labelText: '連結到好友帳號（同步未註冊前戰績）',
+              currentText: '未連結（純本機玩家）',
+              emptyOptionText: '未連結（純本機玩家）',
+              selectedValue: null,
+              options: [
                 for (final f in _friends)
-                  DropdownMenuItem(
-                      value: f.accountId,
-                      child: Text(f.name,
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  if (f.accountId != null)
+                    (value: f.accountId!, label: f.name),
               ],
-              onChanged: (accId) async {
+              onSelected: (accId) async {
                 if (accId == null || _localId == null) return;
                 String? friendName;
                 for (final f in _friends) {
@@ -392,9 +390,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                   accId,
                   displayName: friendName,
                 );
-                final outcome =
-                    await SyncService(widget.repo, widget.api).syncDetailed();
+                final outcome = await _syncAfterLink();
                 if (mounted) {
+                  setState(() => _linkSyncError = outcome.errorMessage);
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(_linkSyncMessage('已連結好友帳號', outcome)),
@@ -410,43 +408,41 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               widget.api.me != null &&
               _relation == FriendRelation.friend) ...[
             const SizedBox(height: 8),
-            DropdownButtonFormField<String?>(
-              isExpanded: true,
+            _SearchableLinkField(
               key: ValueKey('link-$_localId-$_linkGen'),
-              initialValue: _localId,
-              decoration: const InputDecoration(
-                labelText: '對應本機玩家（合併並同步未註冊前戰績）',
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem(
-                    value: null,
-                    child: Text('未連結',
-                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+              labelText: '對應本機玩家（合併並同步未註冊前戰績）',
+              currentText: _localId == null
+                  ? '未連結'
+                  : (_players
+                          .where((p) => p.id == _localId)
+                          .map((p) => p.name)
+                          .firstOrNull ??
+                      '未連結'),
+              emptyOptionText: '未連結',
+              selectedValue: _localId,
+              options: [
                 for (final p in _players)
                   if (p.id != _meId &&
                       (p.id == _localId ||
                           (_accountLinks[p.id] == null &&
                               !isAutoPlaceholderPlayerName(p.name))))
-                    DropdownMenuItem(
-                        value: p.id,
-                        child: Text(p.name,
-                            maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    (value: p.id, label: p.name),
               ],
-              onChanged: (v) async {
+              onSelected: (v) async {
                 if (v == null) {
                   if (_localId != null) {
                     await widget.repo.linkAccount(_localId!, null);
                   }
+                  if (mounted) setState(() => _linkSyncError = null);
                 } else {
                   await widget.repo.linkAccount(
                     v,
                     _accountId!,
                     displayName: _name,
                   );
-                  final outcome =
-                      await SyncService(widget.repo, widget.api).syncDetailed();
+                  final outcome = await _syncAfterLink();
                   if (mounted) {
+                    setState(() => _linkSyncError = outcome.errorMessage);
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(_linkSyncMessage('已連結本機玩家', outcome)),
@@ -458,9 +454,64 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               },
             ),
           ],
+          if (_linkSyncError != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('link-sync-error-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.lacquer.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.lacquer.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.sync_problem, size: 18, color: AppColors.lacquer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '本機已連結，但雲端未同步：$_linkSyncError',
+                      style: const TextStyle(fontSize: 12, color: AppColors.lacquer),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('link-sync-retry'),
+                    onPressed: _retryingLinkSync
+                        ? null
+                        : () async {
+                            setState(() => _retryingLinkSync = true);
+                            final outcome = await _syncAfterLink();
+                            if (!mounted) return;
+                            setState(() {
+                              _retryingLinkSync = false;
+                              _linkSyncError = outcome.errorMessage;
+                            });
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(_linkSyncMessage('同步重試', outcome)),
+                              ),
+                            );
+                            await _load();
+                          },
+                    child: Text(_retryingLinkSync ? '同步中…' : '重試同步'),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  Future<SyncOutcome> _syncAfterLink() async {
+    final svc = SyncService(widget.repo, widget.api);
+    var outcome = await svc.syncDetailed();
+    if (!outcome.offline && outcome.errorMessage != null) {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      outcome = await svc.syncDetailed();
+    }
+    return outcome;
   }
 
   String _linkSyncMessage(String prefix, SyncOutcome outcome) {
@@ -652,7 +703,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            '一齊打咗 ${h.games} 場 · 你較好 ${h.myBetter} 場 · 佢較好 ${h.theirBetter} 場',
+            '已找數 · 一齊打咗 ${h.games} 場 · 你較好 ${h.myBetter} 場 · 佢較好 ${h.theirBetter} 場',
           ),
           Text(
             '呢 ${h.games} 場：你淨 ${signedMoney(h.myNet)} · 佢淨 ${signedMoney(h.theirNet)}',
@@ -786,5 +837,189 @@ class _FriendActionRow extends StatelessWidget {
           child: label('已是好友'),
         ),
     };
+  }
+}
+
+class _SearchableLinkField extends StatelessWidget {
+  const _SearchableLinkField({
+    super.key,
+    required this.labelText,
+    required this.currentText,
+    required this.emptyOptionText,
+    required this.selectedValue,
+    required this.options,
+    required this.onSelected,
+  });
+
+  final String labelText;
+  final String currentText;
+  final String emptyOptionText;
+  final String? selectedValue;
+  final List<({String value, String label})> options;
+  final Future<void> Function(String? value) onSelected;
+
+  Future<void> _openPicker(BuildContext context) async {
+    const unlinkSentinel = '__unlink__';
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => _LinkOptionSheet(
+        title: labelText,
+        emptyOptionText: emptyOptionText,
+        unlinkSentinel: unlinkSentinel,
+        selectedValue: selectedValue,
+        options: options,
+      ),
+    );
+    if (picked == null) return;
+    await onSelected(picked == unlinkSentinel ? null : picked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _openPicker(context),
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: labelText,
+          isDense: true,
+          suffixIcon: const Icon(Icons.arrow_drop_down),
+        ),
+        child: Text(
+          currentText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+  }
+}
+
+class _LinkOptionSheet extends StatefulWidget {
+  const _LinkOptionSheet({
+    required this.title,
+    required this.emptyOptionText,
+    required this.unlinkSentinel,
+    required this.selectedValue,
+    required this.options,
+  });
+
+  final String title;
+  final String emptyOptionText;
+  final String unlinkSentinel;
+  final String? selectedValue;
+  final List<({String value, String label})> options;
+
+  @override
+  State<_LinkOptionSheet> createState() => _LinkOptionSheetState();
+}
+
+class _LinkOptionSheetState extends State<_LinkOptionSheet> {
+  final _query = TextEditingController();
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? widget.options
+        : [
+            for (final o in widget.options)
+              if (o.label.toLowerCase().contains(q)) o,
+          ];
+    final maxH = MediaQuery.sizeOf(context).height * 0.72;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          MediaQuery.viewInsetsOf(context).bottom + 16,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                widget.title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('link-picker-search'),
+                controller: _query,
+                autofocus: true,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: '搜尋玩家名稱…',
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                  suffixIcon: _query.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清除',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () {
+                            _query.clear();
+                            setState(() {});
+                          },
+                        ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: true,
+                  child: ListView.builder(
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    itemCount: (q.isEmpty ? 1 : 0) + filtered.length,
+                    itemBuilder: (ctx, i) {
+                      if (q.isEmpty && i == 0) {
+                        final selected = widget.selectedValue == null;
+                        return ListTile(
+                          title: Text(widget.emptyOptionText),
+                          trailing: selected ? const Icon(Icons.check) : null,
+                          onTap: () =>
+                              Navigator.pop(ctx, widget.unlinkSentinel),
+                        );
+                      }
+                      final item = filtered[q.isEmpty ? i - 1 : i];
+                      final selected = widget.selectedValue == item.value;
+                      return ListTile(
+                        title: Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: selected ? const Icon(Icons.check) : null,
+                        onTap: () => Navigator.pop(ctx, item.value),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              if (filtered.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(child: Text('搵唔到符合嘅玩家')),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -12,6 +12,8 @@ class PokerHudView extends StatelessWidget {
 
   String _pct(double? v) => v == null ? '—' : '${(v * 100).toStringAsFixed(0)}%';
 
+  String _signed(int v) => v > 0 ? '+$v' : '$v';
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -67,7 +69,7 @@ class PokerHudView extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     '總手數 ${p.handsTotal}（遙測 ${p.trackedHands} 手）· '
-                    '淨額 ${p.totalNetChips >= 0 ? '+${p.totalNetChips}' : '${p.totalNetChips}'} · '
+                    '淨額 ${_signed(p.totalNetChips)} · '
                     '${p.bbPer100.toStringAsFixed(1)} BB/100',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -96,8 +98,8 @@ class PokerHudView extends StatelessWidget {
                   if (p.trackedHands > 0) ...[
                     const SizedBox(height: 8),
                     Text(
-                      '藍線（攤牌）${p.showdownNetChips >= 0 ? '+${p.showdownNetChips}' : '${p.showdownNetChips}'}  ·  '
-                      '紅線（非攤牌）${p.nonShowdownNetChips >= 0 ? '+${p.nonShowdownNetChips}' : '${p.nonShowdownNetChips}'}',
+                      '藍線（攤牌）${_signed(p.showdownNetChips)}  ·  '
+                      '紅線（非攤牌）${_signed(p.nonShowdownNetChips)}',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: cs.onSurfaceVariant,
                           ),
@@ -120,7 +122,7 @@ class PokerHudView extends StatelessWidget {
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
-                              '${pos.position}: ${pos.netChips >= 0 ? '+${pos.netChips}' : '${pos.netChips}'} (${pos.hands}手)',
+                              '${pos.position}: ${_signed(pos.netChips)} (${pos.hands}手)',
                               style: Theme.of(context).textTheme.labelSmall,
                             ),
                           ),

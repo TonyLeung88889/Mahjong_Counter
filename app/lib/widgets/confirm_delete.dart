@@ -10,6 +10,7 @@ Future<bool> confirmDeleteGame(BuildContext context) async {
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text(deleteGameTitle),
+      content: const Text('刪除後呢場牌局會由本機同雲端移除，相關帳目亦會一併重算，無法復原。'),
       actions: [
         TextButton(
           key: const Key('cancel-delete-game'),

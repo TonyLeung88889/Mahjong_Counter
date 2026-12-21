@@ -2418,12 +2418,19 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
     return SessionUpload.error('換人格式唔啱');
   }
   final mode = body['mode'];
-  // 德州開枱 2～9 座，唔使靠 swaps 湊人數；麻雀仍係 4 + 換人。
+  final rawGame = body['game'];
+  final isDirectBackfill = settledAt != null &&
+      swaps.isEmpty &&
+      rawGame is Map &&
+      rawGame['hands'] is List &&
+      (rawGame['hands'] as List).isEmpty;
+  // 德州開枱 2～9 座，唔使靠 swaps 湊人數；直接補錄（0 鋪已找數）支援 2～12 人；
+  // 一般逐鋪麻雀仍係 4 + 換人。
   if (mode == 'poker') {
-    if (players.length > 9 + swaps.length) {
+    if (!isDirectBackfill && players.length > 9 + swaps.length) {
       return SessionUpload.error('德州玩家數目唔啱（最多 9 座）');
     }
-  } else if (players.length > 4 + swaps.length) {
+  } else if (!isDirectBackfill && players.length > 4 + swaps.length) {
     return SessionUpload.error('玩家數目同換人紀錄唔夾');
   }
   final keys = <String>{};
@@ -2527,7 +2534,6 @@ SessionUpload parseSessionUpload(Map<String, dynamic> body) {
   };
   // 逐鋪資料（俾參與者睇流水／統計）：伺服器唔重新計，只檢查形狀同大細；
   // 成個 body 已經限咗 maxSessionBytes。
-  final rawGame = body['game'];
   Map<String, dynamic>? game;
   if (rawGame != null) {
     if (rawGame is! Map<String, dynamic> ||

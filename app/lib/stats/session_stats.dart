@@ -319,6 +319,9 @@ class FriendBalance {
   int myNetInShared = 0;
 
   DateTime? lastPlayed;
+
+  /// 最近一場一齊打嘅局名（同名未連結臨時玩家區分用）。
+  String? latestSessionTitle;
 }
 
 /// 你同每個牌友嘅輸贏，以場計。按金額大細排（輸得最多／贏得最多行先）。
@@ -340,6 +343,7 @@ List<FriendBalance> friendBalances(
       if (b.lastPlayed == null || r.startedAt.isAfter(b.lastPlayed!)) {
         b.lastPlayed = r.startedAt;
         b.name = r.names[other] ?? b.name;
+        b.latestSessionTitle = r.title;
       }
     }
   }

@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../widgets/avatar.dart';
 import '../widgets/ledger_format.dart';
 import 'game_stats_screen.dart';
+import 'record_hand_sheet.dart';
 
 /// 由歷史戰績打開一場舊牌局嘅流水。
 Future<void> openLedgerFor(
@@ -172,9 +173,25 @@ class HandLedgerScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '第 ${hand.index} 鋪',
-                style: Theme.of(ctx).textTheme.titleLarge,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '第 ${hand.index} 鋪',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  if (!game.locked && !rules.isPoker)
+                    FilledButton.tonalIcon(
+                      key: Key('edit-hand-${hand.index}'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        showEditHandSheet(context, game, hand);
+                      },
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: const Text('修改呢鋪'),
+                    ),
+                ],
               ),
               const SizedBox(height: 4),
               Text(

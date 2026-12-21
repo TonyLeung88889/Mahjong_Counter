@@ -23,6 +23,8 @@ import 'record_hand_sheet.dart';
 import 'settlement_screen.dart';
 import 'swap_sheet.dart';
 import '../widgets/confirm_delete.dart';
+import '../widgets/join_code_banner.dart';
+import '../widgets/rename_session_dialog.dart';
 
 void _openLedger(BuildContext context, GameController game) {
   Navigator.of(context).push(
@@ -68,11 +70,42 @@ class TableScreen extends StatelessWidget {
             fontSize: 18,
             fontWeight: FontWeight.w700,
           ),
-          title: Text(
-            game.session.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          title: host
+              ? Tooltip(
+                  message: '改局名',
+                  child: InkWell(
+                    key: const Key('rename-session'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => showRenameSessionDialog(context, game),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              game.session.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 16,
+                            color: AppColors.goldSoft.withValues(alpha: 0.75),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : Text(
+                  game.session.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_ios_new),
             onPressed: onExit,
@@ -99,11 +132,14 @@ class TableScreen extends StatelessWidget {
               PopupMenuButton<String>(
                 key: const Key('table-more'),
                 onSelected: (v) => switch (v) {
+                  'rename' => showRenameSessionDialog(context, game),
                   'stats' => openGameStats(context, game.session),
                   'host' => _transfer(context, game),
                   _ => _confirmDelete(context, game),
                 },
                 itemBuilder: (_) => [
+                  if (host)
+                    const PopupMenuItem(value: 'rename', child: Text('改局名')),
                   const PopupMenuItem(value: 'stats', child: Text('統計')),
                   if (canTransfer)
                     const PopupMenuItem(value: 'host', child: Text('轉讓枱主')),
@@ -144,7 +180,7 @@ class TableScreen extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   GoldChip(label: game.rules.name, dark: true),
-                  GoldChip(label: '第 ${game.hands.length} 鋪', dark: true),
+                  GoldChip(label: '已打 ${game.hands.length} 鋪', dark: true),
                   if (game.rules.jackpotEnabled &&
                       !game.rules.isPaoma &&
                       !game.rules.isPoker)
@@ -189,7 +225,26 @@ class TableScreen extends StatelessWidget {
                 game.api?.me != null &&
                 game.api!.hasServer &&
                 PremiumScope.unlocked(context))
-              _JoinCodeBanner(sessionId: game.session.id, game: game),
+              JoinCodeBanner(
+                sessionId: game.session.id,
+                game: game,
+                dark: true,
+              ),
+            if (game.rules.isPaoma && host && !game.locked)
+              _PaomaRotationBar(game: game),
+            if (game.lastRotationNotice != null)
+              Padding(
+                key: const Key('paoma-rotation-notice'),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  game.lastRotationNotice!,
+                  style: const TextStyle(
+                    color: AppColors.goldSoft,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
             if (game.error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -218,6 +273,7 @@ class TableScreen extends StatelessWidget {
                       Expanded(
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
+                            backgroundColor: const Color(0x660B2A23),
                             foregroundColor: AppColors.goldSoft,
                             disabledForegroundColor:
                                 AppColors.goldSoft.withValues(alpha: 0.35),
@@ -239,6 +295,7 @@ class TableScreen extends StatelessWidget {
                         Expanded(
                           child: OutlinedButton(
                             style: OutlinedButton.styleFrom(
+                              backgroundColor: const Color(0x660B2A23),
                               foregroundColor: AppColors.goldSoft,
                               disabledForegroundColor:
                                   AppColors.goldSoft.withValues(alpha: 0.35),
@@ -261,6 +318,7 @@ class TableScreen extends StatelessWidget {
                     Expanded(
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
+                          backgroundColor: const Color(0x660B2A23),
                           foregroundColor: AppColors.goldSoft,
                           side: const BorderSide(color: AppColors.gold),
                         ),
@@ -480,15 +538,29 @@ class _CrossMahjongTableState extends State<_CrossMahjongTable> {
 
     Widget seatFor(int idx, String role) {
       final p = widget.players[idx];
+      final rot = widget.game.paomaRotation;
+      final isDealer = widget.game.rules.isPaoma &&
+          rot != null &&
+          rot.enabled &&
+          rot.dealerSeat == idx;
+      final openQuickWin = widget.game.locked
+          ? null
+          : () => _showSeatQuickActionSheet(context, widget.game, idx);
+      final openSwap = widget.game.locked
+          ? null
+          : () => showSwapSheet(context, widget.game, seat: idx);
       return _SeatCard(
+        key: ValueKey('seat-card-$idx'),
+        seatIndex: idx,
         wind: seatWind(idx),
         roleLabel: role,
+        isDealer: isDealer,
         standing: widget.standings[p.id]!,
         avatar: widget.game.avatars[p.id],
         replaced: widget.game.session.swapInto(p.id)?.outgoing.name,
-        onLongPress: widget.game.locked
-            ? null
-            : () => showSwapSheet(context, widget.game, seat: idx),
+        onTap: openQuickWin,
+        onSwapTap: openSwap,
+        onLongPress: openSwap,
       );
     }
 
@@ -515,7 +587,7 @@ class _CrossMahjongTableState extends State<_CrossMahjongTable> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '第${widget.game.hands.length}鋪',
+                  '已打${widget.game.hands.length}鋪',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -554,15 +626,214 @@ class _CrossMahjongTableState extends State<_CrossMahjongTable> {
   }
 }
 
+/// 點擊座位卡快速記帳：預設該玩家係「贏錢／收錢」一方，可直接揀邊個出銃、自摸、開槓，
+/// 或喺跑馬仔下直接點佢「被追豬」；右上角同底部亦保留換人入口。
+Future<void> _showSeatQuickActionSheet(
+  BuildContext context,
+  GameController game,
+  int seatIndex,
+) {
+  final target = game.players[seatIndex];
+  final others = [
+    for (final p in game.players)
+      if (p.id != target.id) p,
+  ];
+  final isPaoma = game.rules.isPaoma;
+  final paoma = game.rules.paoma;
+
+  Future<void> recordExtraNow(
+    BuildContext sheetCtx,
+    ExtraKind kind,
+    String label, {
+    String? fromId,
+  }) async {
+    final ok = await game.recordExtra(kind, target.id, fromId: fromId);
+    if (!sheetCtx.mounted) return;
+    Navigator.pop(sheetCtx);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok ? '已記錄：$label' : (game.error ?? '入數失敗'))),
+    );
+  }
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetCtx) {
+      final t = Theme.of(sheetCtx).textTheme;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            key: Key('seat-quick-sheet-${target.id}'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${target.name}（${seatWind(seatIndex)}）',
+                      style: t.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: Key('seat-quick-swap-${target.id}'),
+                    onPressed: () {
+                      Navigator.pop(sheetCtx);
+                      showSwapSheet(context, game, seat: seatIndex);
+                    },
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: const Text('換人'),
+                  ),
+                ],
+              ),
+              Text(
+                '預設 ${target.name} 贏錢／收錢，直接點選事件：',
+                style: t.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '食糊 — 邊個出銃畀 ${target.name}？',
+                style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final other in others)
+                    ActionChip(
+                      key: Key('quick-discard-from-${other.id}'),
+                      avatar: const Icon(Icons.arrow_forward, size: 16),
+                      label: Text('${other.name} 出銃'),
+                      onPressed: () {
+                        Navigator.pop(sheetCtx);
+                        showRecordHandSheet(
+                          context,
+                          game,
+                          initialWinnerId: target.id,
+                          initialDiscarderId: other.id,
+                          initialSelfDraw: false,
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                key: Key('quick-self-draw-${target.id}'),
+                onPressed: () {
+                  Navigator.pop(sheetCtx);
+                  showRecordHandSheet(
+                    context,
+                    game,
+                    initialWinnerId: target.id,
+                    initialSelfDraw: true,
+                  );
+                },
+                icon: const Icon(Icons.auto_awesome, size: 18),
+                label: Text('${target.name} 自摸'),
+              ),
+              if (isPaoma) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '開槓 — ${target.name} 收錢（點一下即入數）',
+                  style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        key: Key('quick-kong-concealed-${target.id}'),
+                        onPressed: () => recordExtraNow(
+                          sheetCtx,
+                          ExtraKind.kongConcealed,
+                          '${target.name} 暗槓（各 \$${paoma.kongConcealedEach}）',
+                        ),
+                        child: Text('暗槓 · 各\$${paoma.kongConcealedEach}'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        key: Key('quick-kong-exposed-${target.id}'),
+                        onPressed: () => recordExtraNow(
+                          sheetCtx,
+                          ExtraKind.kongExposed,
+                          '${target.name} 加槓（各 \$${paoma.kongExposedEach}）',
+                        ),
+                        child: Text('加槓 · 各\$${paoma.kongExposedEach}'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '明槓／放槓（收 \$${paoma.kongDiscard}）— 邊個打出？',
+                  style: t.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final other in others)
+                      ActionChip(
+                        key: Key('quick-kong-discard-from-${other.id}'),
+                        label: Text('${other.name} 放槓'),
+                        onPressed: () => recordExtraNow(
+                          sheetCtx,
+                          ExtraKind.kongDiscard,
+                          '${other.name} 放槓畀 ${target.name}（\$${paoma.kongDiscard}）',
+                          fromId: other.id,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  key: Key('quick-chase-pig-${target.id}'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.lacquer,
+                    side: const BorderSide(color: AppColors.lacquer),
+                  ),
+                  onPressed: () => recordExtraNow(
+                    sheetCtx,
+                    ExtraKind.chasePig,
+                    '${target.name} 被追豬（俾三家各 \$${paoma.pigEach}）',
+                  ),
+                  icon: const Icon(Icons.warning_amber_rounded, size: 18),
+                  label: Text(
+                    '${target.name} 被追豬（俾三家各 \$${paoma.pigEach}）',
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class _SeatCard extends StatelessWidget {
   const _SeatCard({
+    super.key,
+    required this.seatIndex,
     required this.wind,
     required this.standing,
     this.roleLabel,
+    this.isDealer = false,
     this.avatar,
     this.replaced,
+    this.onTap,
+    this.onSwapTap,
     this.onLongPress,
   });
+  final int seatIndex;
   final PlayerStanding standing;
   final Uint8List? avatar;
 
@@ -572,104 +843,331 @@ class _SeatCard extends StatelessWidget {
   /// 相對方位：自家／上家／對家／下家。
   final String? roleLabel;
 
+  /// 跑馬仔輪換模式莊家標記。
+  final bool isDealer;
+
   /// 中途入替：原本坐呢個位嘅人。
   final String? replaced;
+  final VoidCallback? onTap;
+  final VoidCallback? onSwapTap;
   final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onLongPress: onLongPress == null
-          ? null
-          : () {
-              HapticFeedback.mediumImpact();
-              onLongPress!();
-            },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: const Color(0xCC0E2F27),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.gold.withValues(alpha: 0.45)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                PlayerAvatar(
-                  name: standing.player.name,
-                  bytes: avatar,
-                  size: 28,
-                ),
-                const SizedBox(width: 6),
-                Container(
-                  key: ValueKey('seat-wind-$wind'),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                  margin: const EdgeInsets.only(right: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.gold.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(5),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        onLongPress: onLongPress == null
+            ? null
+            : () {
+                HapticFeedback.mediumImpact();
+                onLongPress!();
+              },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xCC0E2F27),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDealer
+                  ? AppColors.lacquer
+                  : AppColors.gold.withValues(alpha: 0.45),
+              width: isDealer ? 1.8 : 1,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  PlayerAvatar(
+                    name: standing.player.name,
+                    bytes: avatar,
+                    size: 28,
                   ),
-                  child: Text(
-                    wind,
-                    style: const TextStyle(
-                      color: Color(0xFF0E2F27),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
+                  const SizedBox(width: 6),
+                  Container(
+                    key: ValueKey('seat-wind-$wind'),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    margin: const EdgeInsets.only(right: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.gold.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      wind,
+                      style: const TextStyle(
+                        color: Color(0xFF0E2F27),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
+                  if (isDealer)
+                    Container(
+                      key: ValueKey('seat-dealer-$wind'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 1),
+                      margin: const EdgeInsets.only(right: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.lacquer,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: const Text(
+                        '莊',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: Text(
+                      standing.player.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (onSwapTap != null)
+                    InkWell(
+                      key: ValueKey('seat-swap-$seatIndex'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: onSwapTap,
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.swap_horiz,
+                          size: 16,
+                          color: AppColors.goldSoft.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (roleLabel != null || replaced != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
                   child: Text(
-                    standing.player.name,
+                    [
+                      if (roleLabel != null) roleLabel!,
+                      if (replaced != null) '替 $replaced',
+                    ].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: const TextStyle(color: AppColors.gold, fontSize: 10),
                   ),
                 ),
-              ],
-            ),
-            if (roleLabel != null || replaced != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  [
-                    if (roleLabel != null) roleLabel!,
-                    if (replaced != null) '替 $replaced',
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.gold, fontSize: 10),
-                ),
+              const SizedBox(height: 6),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: MoneyText(standing.net, light: true, size: 22),
               ),
-            const SizedBox(height: 6),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: MoneyText(standing.net, light: true, size: 22),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '糊${standing.hu} 銃${standing.chong} 摸${standing.zimo}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Color(0xCCE8D3A8), fontSize: 11),
-            ),
-          ],
+              const SizedBox(height: 4),
+              Text(
+                '糊${standing.hu} 銃${standing.chong} 摸${standing.zimo}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xCCE8D3A8), fontSize: 11),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// 枱面只顯示最近幾件事；撳「全部流水」去全螢幕流水頁。
+/// 跑馬仔多人自動輪換控制列：開關輪換、莊家方位、排隊順序、即時加候補。
+class _PaomaRotationBar extends StatelessWidget {
+  const _PaomaRotationBar({required this.game});
+  final GameController game;
+
+  Future<void> _addBenchDialog(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('加入排隊候補'),
+        content: TextField(
+          key: const Key('paoma-bench-name'),
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '牌友名',
+            hintText: '輸入新牌友名稱',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => Navigator.pop(ctx, true),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('paoma-bench-confirm'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('加入排隊'),
+          ),
+        ],
+      ),
+    );
+    final name = ctrl.text.trim();
+    ctrl.dispose();
+    if (ok != true || name.isEmpty) return;
+    final p = await game.repo.findOrCreatePlayer(name);
+    await game.addPaomaBenchPlayer(p);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rot = game.paomaRotation;
+    final enabled = rot?.enabled ?? false;
+    final queue = rot?.waitingQueue ?? const <Player>[];
+    final dealerSeat = rot?.dealerSeat ?? 0;
+    return Padding(
+      key: const Key('paoma-rotation-bar'),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              InkWell(
+                key: const Key('paoma-rotation-toggle'),
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => game.setPaomaRotationEnabled(!enabled),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: enabled
+                        ? AppColors.gold
+                        : const Color(0x660B2A23),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.gold),
+                  ),
+                  child: Text(
+                    enabled ? '輪換：開' : '輪換：關',
+                    style: TextStyle(
+                      color: enabled ? AppColors.ink : AppColors.goldSoft,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+              if (enabled) ...[
+                InkWell(
+                  key: const Key('paoma-dealer-cycle'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => game.setPaomaDealerSeat((dealerSeat + 1) % 4),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.lacquer,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      '莊：${seatWind(dealerSeat)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+                InkWell(
+                  key: const Key('paoma-add-bench'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => _addBenchDialog(context),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0x660B2A23),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                          color: AppColors.gold.withValues(alpha: 0.6)),
+                    ),
+                    child: const Text(
+                      '+ 候補',
+                      style: TextStyle(
+                        color: AppColors.goldSoft,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (enabled && queue.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    const Text(
+                      '排隊（最久→新）：',
+                      style: TextStyle(color: AppColors.goldSoft, fontSize: 11),
+                    ),
+                    for (var i = 0; i < queue.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InputChip(
+                          key: ValueKey('paoma-queue-${queue[i].id}'),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          backgroundColor: const Color(0xCC0E2F27),
+                          side: BorderSide(
+                            color: i == 0
+                                ? AppColors.gold
+                                : AppColors.gold.withValues(alpha: 0.4),
+                          ),
+                          label: Text(
+                            '${i + 1}. ${queue[i].name}',
+                            style: const TextStyle(
+                              color: AppColors.goldSoft,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          deleteIconColor: AppColors.goldSoft,
+                          onDeleted: () =>
+                              game.removePaomaBenchPlayer(queue[i].id),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 枱面只顯示最近幾件事；點鋪數可即時修改；撳「全部流水」去全螢幕流水頁。
 class _RecentPreview extends StatelessWidget {
   const _RecentPreview({required this.game});
   final GameController game;
@@ -678,18 +1176,21 @@ class _RecentPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     String name(String id) => game.session.playerById(id).name;
     final events = game.timeline().reversed.take(3).toList();
-    final labels = [
+    final items = [
       for (final e in events)
         switch (e) {
-          HandEvent(:final hand) => [
-              '第${hand.index}鋪',
-              handHeadline(hand, name),
-              if (handScoreLabel(hand, game.rules) != null)
-                handScoreLabel(hand, game.rules)!,
-              if (jackpotLedgerLine(hand) != null) jackpotLedgerLine(hand)!,
-            ].join(' '),
-          SwapEvent(:final swap) => swapLine(swap),
-          ExtraEvent(:final extra) => extraLine(extra, name),
+          HandEvent(:final hand) => (
+              label: [
+                '第${hand.index}鋪',
+                handHeadline(hand, name),
+                if (handScoreLabel(hand, game.rules) != null)
+                  handScoreLabel(hand, game.rules)!,
+                if (jackpotLedgerLine(hand) != null) jackpotLedgerLine(hand)!,
+              ].join(' '),
+              hand: hand,
+            ),
+          SwapEvent(:final swap) => (label: swapLine(swap), hand: null),
+          ExtraEvent(:final extra) => (label: extraLine(extra, name), hand: null),
         },
     ];
     return Padding(
@@ -697,7 +1198,7 @@ class _RecentPreview extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: labels.isEmpty
+            child: items.isEmpty
                 ? const Text(
                     '未有流水',
                     style: TextStyle(color: AppColors.goldSoft),
@@ -706,15 +1207,28 @@ class _RecentPreview extends StatelessWidget {
                     height: 40,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
-                      itemCount: labels.length,
+                      itemCount: items.length,
                       separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) =>
-                          GoldChip(label: labels[i], dark: true),
+                      itemBuilder: (_, i) {
+                        final item = items[i];
+                        final chip = GoldChip(label: item.label, dark: true);
+                        if (item.hand == null || game.locked) return chip;
+                        return GestureDetector(
+                          key: ValueKey('recent-hand-${item.hand!.index}'),
+                          onTap: () =>
+                              showEditHandSheet(context, game, item.hand!),
+                          child: chip,
+                        );
+                      },
                     ),
                   ),
           ),
           TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: AppColors.goldSoft),
+            style: TextButton.styleFrom(
+              backgroundColor: Colors.transparent,
+              foregroundColor: AppColors.goldSoft,
+              side: BorderSide.none,
+            ),
             onPressed: () => _openLedger(context, game),
             icon: const Icon(Icons.receipt_long, size: 18),
             label: const Text('全部流水'),
@@ -727,247 +1241,4 @@ class _RecentPreview extends StatelessWidget {
 
 
 
-/// 枱主睇／複製房間碼（同步後先有；未有就喺背景再攞）。
-class _JoinCodeBanner extends StatefulWidget {
-  const _JoinCodeBanner({required this.sessionId, required this.game});
-  final String sessionId;
-  final GameController game;
 
-  @override
-  State<_JoinCodeBanner> createState() => _JoinCodeBannerState();
-}
-
-class _JoinCodeBannerState extends State<_JoinCodeBanner> {
-  String? _code;
-  bool _loading = true;
-  bool _regenerating = false;
-  bool _revoking = false;
-  bool _revoked = false;
-  bool _alive = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _alive = false;
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    final repo = widget.game.repo;
-    var code = await repo.joinCodeOf(widget.sessionId);
-    if (code == null) {
-      if (!mounted || !_alive) return;
-      SyncScope.read(context)?.kick().ignore();
-      // 只踢一次同步；唔輪詢 delay（避免 widget test 留下 pending Timer）
-      await Future<void>.delayed(Duration.zero);
-      if (!mounted || !_alive) return;
-      code = await repo.joinCodeOf(widget.sessionId);
-      if (code == null) {
-        try {
-          final raw = await widget.game.api?.session(widget.sessionId);
-          code = raw?['joinCode'] as String?;
-          if (code != null) await repo.saveJoinCode(widget.sessionId, code);
-        } on Object {
-          // ignore
-        }
-      }
-    }
-    if (!mounted || !_alive) return;
-    setState(() {
-      _code = code;
-      _loading = false;
-    });
-  }
-
-  Future<void> _regenerate() async {
-    if (_regenerating || _revoking) return;
-    final api = widget.game.api;
-    if (api == null) return;
-    setState(() => _regenerating = true);
-    try {
-      final next = await api.regenerateJoinCode(widget.sessionId);
-      if (next != null && next.isNotEmpty) {
-        await widget.game.repo.saveJoinCode(widget.sessionId, next);
-        if (mounted && _alive) {
-          setState(() {
-            _code = next;
-            _revoked = false;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('已更新房間碼（舊碼已失效）')),
-          );
-        }
-      }
-    } on Object {
-      if (mounted && _alive) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('重設房間碼失敗，請稍後再試')),
-        );
-      }
-    } finally {
-      if (mounted && _alive) setState(() => _regenerating = false);
-    }
-  }
-
-  Future<void> _revoke() async {
-    if (_regenerating || _revoking) return;
-    final api = widget.game.api;
-    if (api == null) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('撤銷房間碼？'),
-        content: const Text('撤銷後呢個房間碼會即時失效，其他人唔可以再用舊碼入房；隨時可以再重設新碼。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('撤銷'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted || !_alive) return;
-    setState(() => _revoking = true);
-    try {
-      await api.revokeJoinCode(widget.sessionId);
-      await widget.game.repo.saveJoinCode(widget.sessionId, null);
-      if (mounted && _alive) {
-        setState(() {
-          _code = null;
-          _revoked = true;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('房間碼已撤銷')),
-        );
-      }
-    } on Object {
-      if (mounted && _alive) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('撤銷房間碼失敗，請稍後再試')),
-        );
-      }
-    } finally {
-      if (mounted && _alive) setState(() => _revoking = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_loading && _code == null) {
-      return const Padding(
-        padding: EdgeInsets.only(bottom: 6),
-        child: Text(
-          '房間碼產生中…',
-          style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
-        ),
-      );
-    }
-    if (_code == null) {
-      if (!_revoked) return const SizedBox.shrink();
-      return Padding(
-        key: const Key('join-code-revoked-banner'),
-        padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
-        child: Row(
-          children: [
-            const Icon(Icons.block, color: AppColors.goldSoft, size: 16),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                '房間碼已撤銷（可隨時重設新碼）',
-                style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
-              ),
-            ),
-            TextButton.icon(
-              key: const Key('regenerate-join-code'),
-              onPressed: _regenerating ? null : _regenerate,
-              icon: const Icon(Icons.refresh,
-                  color: AppColors.goldSoft, size: 16),
-              label: const Text(
-                '重設',
-                style: TextStyle(color: AppColors.goldSoft, fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    return Padding(
-      key: const Key('join-code-banner'),
-      padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: InkWell(
-              onTap: () async {
-                await Clipboard.setData(ClipboardData(text: _code!));
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已複製房間碼')),
-                  );
-                }
-              },
-              child: Row(
-                children: [
-                  const Icon(Icons.vpn_key,
-                      color: AppColors.goldSoft, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '房間碼 $_code（12小時有效，找數後自動失效）',
-                      style: const TextStyle(
-                          color: AppColors.goldSoft, fontSize: 13),
-                    ),
-                  ),
-                  const Icon(Icons.copy, color: AppColors.goldSoft, size: 16),
-                ],
-              ),
-            ),
-          ),
-          IconButton(
-            key: const Key('regenerate-join-code'),
-            tooltip: '重設房間碼',
-            visualDensity: VisualDensity.compact,
-            onPressed: (_regenerating || _revoking) ? null : _regenerate,
-            icon: _regenerating
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.goldSoft,
-                    ),
-                  )
-                : const Icon(Icons.refresh,
-                    color: AppColors.goldSoft, size: 18),
-          ),
-          IconButton(
-            key: const Key('revoke-join-code'),
-            tooltip: '撤銷房間碼',
-            visualDensity: VisualDensity.compact,
-            onPressed: (_regenerating || _revoking) ? null : _revoke,
-            icon: _revoking
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.goldSoft,
-                    ),
-                  )
-                : const Icon(Icons.block,
-                    color: AppColors.goldSoft, size: 18),
-          ),
-        ],
-      ),
-    );
-  }
-}

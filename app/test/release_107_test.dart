@@ -336,7 +336,7 @@ void main() {
             tester, LiveGameScreen(api: api, sessionId: 'live9', repo: repo));
         expect(find.byType(TableScreen), findsOneWidget);
         expect(find.text('阿明 記分 · 你只可以睇'), findsOneWidget);
-        expect(find.text('第 1 鋪'), findsOneWidget);
+        expect(find.text('已打 1 鋪'), findsOneWidget);
         for (final w in seatWinds) {
           expect(find.byKey(ValueKey('seat-wind-$w')), findsOneWidget);
         }

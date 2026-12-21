@@ -64,7 +64,9 @@ void main() {
       expect(
           r.headers['content-security-policy'], contains("script-src 'self'"));
       expect(r.headers['x-frame-options'], 'DENY');
-      expect(r.headers['cache-control'], 'no-cache');
+      expect(r.headers['cache-control'],
+          'no-store, no-cache, must-revalidate, max-age=0');
+      expect(r.headers['pragma'], 'no-cache');
     });
 
     test('content-type：js、wasm（application/wasm）、png', () async {
@@ -95,9 +97,13 @@ void main() {
       }
     });
 
-    test('304：Last-Modified 冇變', () async {
-      final r = await get('/app/main.dart.js');
-      final r2 = await get('/app/main.dart.js',
+    test('304：非核心資產用 Last-Modified；main.dart.js 用 no-store', () async {
+      final js = await get('/app/main.dart.js');
+      expect(js.headers['cache-control'], contains('no-store'));
+      expect(js.headers['last-modified'], isNull);
+
+      final r = await get('/app/sqlite3.wasm');
+      final r2 = await get('/app/sqlite3.wasm',
           headers: {'if-modified-since': r.headers['last-modified']!});
       expect(r2.statusCode, 304);
     });

@@ -391,9 +391,20 @@ class _NotificationSettingsTileState extends State<NotificationSettingsTile>
       leading:
           Icon(_enabled ? Icons.notifications_active : Icons.notifications_off),
       title: const Text('牌局通知'),
-      subtitle: Text(_enabled ? '系統允許緊' : '已喺系統關閉'),
+      subtitle: Text(
+        kIsWeb ? '網頁版由瀏覽器網站設定管理' : (_enabled ? '系統允許緊' : '已喺系統關閉'),
+      ),
       trailing: const Icon(Icons.settings),
       onTap: () async {
+        if (kIsWeb) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('網頁版請喺瀏覽器網址列旁邊嘅網站設定調整通知權限'),
+            ),
+          );
+          return;
+        }
         final push = PushScope.maybeOf(context);
         if (push == null) return;
         if (!_enabled) {

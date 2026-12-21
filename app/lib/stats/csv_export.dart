@@ -76,3 +76,29 @@ String monthSessionsToCsv(
   ];
   return sessionsToCsv(meId, filtered);
 }
+
+/// 同朋友嘅輸贏 CSV。
+String friendBalancesToCsv(List<FriendBalance> rows) {
+  final nameCounts = <String, int>{};
+  for (final r in rows) {
+    nameCounts[r.name] = (nameCounts[r.name] ?? 0) + 1;
+  }
+  final buf = StringBuffer()
+    ..writeln(_row(['朋友', '場數', '淨額', '最近一場']));
+  for (final r in rows) {
+    final dup = (nameCounts[r.name] ?? 0) > 1;
+    final title = r.latestSessionTitle;
+    final displayName = dup
+        ? (title != null && title.isNotEmpty
+            ? '${r.name}（$title）'
+            : '${r.name}（${r.otherId.length > 6 ? r.otherId.substring(0, 6) : r.otherId}）')
+        : r.name;
+    buf.writeln(_row([
+      displayName,
+      r.games,
+      r.net.toStringAsFixed(2),
+      r.lastPlayed?.toLocal().toIso8601String() ?? '',
+    ]));
+  }
+  return buf.toString();
+}

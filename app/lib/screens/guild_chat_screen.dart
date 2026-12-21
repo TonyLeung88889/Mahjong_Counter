@@ -242,18 +242,24 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
           ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              padding: const EdgeInsets.fromLTRB(12, 4, 8, 12),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      decoration: const InputDecoration(hintText: '訊息'),
+                      decoration: const InputDecoration(
+                        hintText: '訊息',
+                        counterText: '',
+                      ),
                       maxLength: 500,
                       onSubmitted: (_) => _send(),
                     ),
                   ),
+                  const SizedBox(width: 4),
                   IconButton(
+                    tooltip: '發送',
                     onPressed: _sending ? null : _send,
                     icon: const Icon(Icons.send),
                   ),

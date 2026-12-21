@@ -112,7 +112,8 @@ void main() {
       final ledger = await gameRepo.ledgerFor('p1');
       final groupRow =
           ledger.firstWhere((r) => r.otherId == 'p2' && r.groupId == group.id);
-      expect(groupRow.gamesCount, 1);
+      // 全日局 3 場已找數子局（含 0 轉帳場）皆計入同場場數，重複 settle 唔會疊加
+      expect(groupRow.gamesCount, 3);
       expect(ledger.any((r) => r.otherId == 'p2' && r.groupId == ''), isTrue);
 
       final pairGames = await gameRepo.pairGameBalances(

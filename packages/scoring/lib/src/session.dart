@@ -62,7 +62,7 @@ class GameSession {
     this.status = SessionStatus.playing,
     DateTime? startedAt,
     this.settledAt,
-  })  : initialPlayers = List.unmodifiable(players),
+  })  : _initialPlayers = List.of(players),
         _seats = List.of(players),
         rules = rules,
         engine = ScoreEngine(rules),
@@ -71,8 +71,9 @@ class GameSession {
   final String id;
   String title;
 
-  /// 開枱時嘅座位。
-  final List<Player> initialPlayers;
+  /// 開枱時嘅座位（德州實時加人亦會附加於此）。
+  final List<Player> _initialPlayers;
+  List<Player> get initialPlayers => List.unmodifiable(_initialPlayers);
   List<Player> _seats;
   final RuleSet rules;
   final ScoreEngine engine;
@@ -105,11 +106,42 @@ class GameSession {
   /// 而家坐喺枱嘅人（座位次序）。記鋪只可以用呢班人。
   List<Player> get players => List.unmodifiable(_seats);
 
+  /// 德州撲克：進行中實時加人入新座位。
+  Player addPokerPlayer(Player incoming) {
+    if (isSettled) throw ScoreException('已找數，唔可以再加人');
+    if (!rules.isPoker) throw ScoreException('只有德州撲克可以直接加座位');
+    if (incoming.name.trim().isEmpty) throw ScoreException('未填新玩家名');
+    if (_seats.any((p) => p.id == incoming.id)) {
+      throw ScoreException('${incoming.name} 已經坐咗喺枱');
+    }
+    if (_seats.length >= 12) {
+      throw ScoreException('德州牌枱最多 12 人');
+    }
+    _initialPlayers.add(incoming);
+    _seats.add(incoming);
+    return incoming;
+  }
+
+  /// 還原第 [handIndex] 鋪（1-based）當刻在座玩家名單。
+  List<Player> seatsAtHand(int handIndex) {
+    final s = List<Player>.of(_initialPlayers);
+    final ordered = swaps.toList()
+      ..sort((a, b) => a.afterHand != b.afterHand
+          ? a.afterHand.compareTo(b.afterHand)
+          : a.seq.compareTo(b.seq));
+    for (final w in ordered) {
+      if (w.afterHand < handIndex && w.seat >= 0 && w.seat < s.length) {
+        s[w.seat] = w.incoming;
+      }
+    }
+    return List.unmodifiable(s);
+  }
+
   /// 呢場所有打過嘅人：開枱四位 + 中途入替，唔重複。找數同戰績用呢個。
   List<Player> get participants {
     final seen = <String>{};
     return [
-      for (final p in [...initialPlayers, ...swaps.map((s) => s.incoming)])
+      for (final p in [..._initialPlayers, ...swaps.map((s) => s.incoming)])
         if (seen.add(p.id)) p,
     ];
   }
@@ -191,21 +223,67 @@ class GameSession {
       players: _seats,
       draft: draft,
     );
-    final result = _withJackpot(scored);
+    final prevPool = hands.isEmpty ? 0 : hands.last.jackpotPoolAfter;
+    final result = _withJackpotForSeats(scored, _seats, prevPool);
     hands.add(result);
     return result;
   }
 
+  /// 修改過往第 [handIndex] 鋪（1-based），毋須復原後面鋪數。
+  /// 回傳所有有更新嘅 [HandResult]（一般只有該鋪；若開啟 Jackpot 則包含其後重算嘅鋪數）。
+  List<HandResult> updateHand(int handIndex, HandDraft draft) {
+    if (isSettled) throw ScoreException('已找數，唔可以再改');
+    final pos = hands.indexWhere((h) => h.index == handIndex);
+    if (pos < 0) throw ScoreException('搵唔到第 $handIndex 鋪');
+    final seats = seatsAtHand(handIndex);
+    final scored = engine.score(
+      index: handIndex,
+      players: seats,
+      draft: draft,
+    );
+    final prevPool = pos == 0 ? 0 : hands[pos - 1].jackpotPoolAfter;
+    final updated = _withJackpotForSeats(scored, seats, prevPool);
+    hands[pos] = updated;
+    final changed = <HandResult>[updated];
+    if (rules.jackpotEnabled && !rules.isPaoma && !rules.isPoker) {
+      var runningPool = updated.jackpotPoolAfter;
+      for (var i = pos + 1; i < hands.length; i++) {
+        final h = hands[i];
+        final hSeats = seatsAtHand(h.index);
+        final reBase = engine.score(
+          index: h.index,
+          players: hSeats,
+          draft: HandDraft(
+            type: h.type,
+            winnerIds: h.winnerIds,
+            discarderId: h.discarderId,
+            faan: h.faan,
+            baoPlayerId: h.baoPlayerId,
+            note: h.note,
+            horses: h.horses,
+          ),
+        );
+        final recomputed = _withJackpotForSeats(reBase, hSeats, runningPool);
+        hands[i] = recomputed;
+        runningPool = recomputed.jackpotPoolAfter;
+        changed.add(recomputed);
+      }
+    }
+    return changed;
+  }
+
   /// 將注入／派發併入 [base] deltas；關＝原樣。
-  HandResult _withJackpot(HandResult base) {
+  HandResult _withJackpotForSeats(
+    HandResult base,
+    List<Player> seats,
+    int prevPool,
+  ) {
     if (!rules.jackpotEnabled || rules.isPaoma || rules.isPoker) return base;
     final ante = rules.effectiveJackpotAnte;
-    final seats = _seats;
     if (seats.isEmpty || ante < 1) return base;
 
-    final prev = hands.isEmpty ? 0 : hands.last.jackpotPoolAfter;
     final injectTotal = ante * seats.length;
-    var pool = prev + injectTotal;
+    var pool = prevPool + injectTotal;
 
     final shouldAward = (base.type == HandType.selfDraw ||
             base.type == HandType.discard) &&

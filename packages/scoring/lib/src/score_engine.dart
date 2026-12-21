@@ -65,6 +65,9 @@ class ScoreEngine {
 
   void _validate(List<Player> players, HandDraft draft) {
     final ids = players.map((p) => p.id).toSet();
+    if (ids.length != players.length) {
+      throw ScoreException('座位玩家 ID 重複，請重新開枱');
+    }
     if (draft.type == HandType.draw) return;
     if (draft.type == HandType.falseHu) {
       final d = draft.discarderId;
