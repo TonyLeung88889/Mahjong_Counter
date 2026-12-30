@@ -36,9 +36,10 @@ String? handScoreLabel(HandResult h, RuleSet rules) {
   return '${h.faan}番';
 }
 
-/// 「第6鋪後：阿明 → 阿強 換人」。
-String swapLine(SeatSwap s) =>
-    '第${s.afterHand}鋪後：${s.outgoing.name} → ${s.incoming.name} 換人';
+/// 「第6鋪後：阿明 → 阿強 換人」，或場上互換時「第6鋪後：阿明 ↔ 阿強 互換座位」。
+String swapLine(SeatSwap s, {SeatSwap? paired}) => paired != null
+    ? '第${s.afterHand}鋪後：${s.outgoing.name} ↔ ${s.incoming.name} 互換座位'
+    : '第${s.afterHand}鋪後：${s.outgoing.name} → ${s.incoming.name} 換人';
 
 /// 「阿強 暗槓 · 三家各 $20」/「阿明 放槓俾阿強 $20」/「阿美 被追豬 · 俾三家各 $10」。
 String extraLine(ExtraPayment e, String Function(String id) name) {

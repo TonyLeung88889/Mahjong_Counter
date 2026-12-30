@@ -49,12 +49,15 @@ class UnlockPremiumButton extends StatelessWidget {
     }
     return ActionChip(
       key: const Key('unlock-premium'),
-      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       avatar: const Icon(Icons.lock_open, size: 16, color: AppColors.lacquer),
       label: const Text(
         unlockPremiumLabel,
         maxLines: 1,
+        softWrap: false,
         overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 13),
       ),
       onPressed: () {
         HapticFeedback.lightImpact();

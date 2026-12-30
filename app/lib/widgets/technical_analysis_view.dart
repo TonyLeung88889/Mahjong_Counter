@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:scoring/scoring.dart';
 
+import 'format.dart';
 import 'poker_hud_view.dart';
 
 /// 可重用的綜合技術分析與「上家坐誰勝率最高」組件。
@@ -11,18 +12,24 @@ class TechnicalAnalysisView extends StatefulWidget {
     required this.report,
     this.pokerReport,
     this.initialPlayerId,
+    this.settledDecimalNets,
+    this.benchPlayers = const [],
   });
 
   final SessionTechReport report;
   final PokerAnalyticsReport? pokerReport;
   final String? initialPlayerId;
+  final Map<String, double>? settledDecimalNets;
+  final List<Player> benchPlayers;
 
   @override
   State<TechnicalAnalysisView> createState() => _TechnicalAnalysisViewState();
 }
 
 class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
+  static const int _collapsedLimit = 10;
   String? _selectedPlayerId;
+  bool _showAllPlayers = false;
 
   @override
   void initState() {
@@ -136,14 +143,33 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
         ],
 
         const SizedBox(height: 12),
-        Text(
-          '各玩家技術評分',
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '各玩家技術評分（共 ${report.players.length} 位）',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
               ),
+            ),
+            if (report.players.length > _collapsedLimit)
+              TextButton(
+                key: const Key('tech-players-toggle'),
+                onPressed: () =>
+                    setState(() => _showAllPlayers = !_showAllPlayers),
+                child: Text(
+                  _showAllPlayers
+                      ? '收合名單'
+                      : '展開全部 ${report.players.length} 位',
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 8),
-        for (final m in report.players)
+        for (final m in (_showAllPlayers
+            ? report.players
+            : report.players.take(_collapsedLimit)))
           Card(
             margin: const EdgeInsets.only(bottom: 10),
             child: Padding(
@@ -163,11 +189,15 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (m.playerId == report.mvpId)
+                      if (report.mvpIds.isNotEmpty
+                          ? report.mvpIds.contains(m.playerId)
+                          : m.playerId == report.mvpId)
                         Padding(
                           padding: const EdgeInsets.only(right: 4),
                           child: Chip(
-                            label: const Text('MVP'),
+                            label: Text(
+                              report.mvpIds.length > 1 ? '並列 MVP' : 'MVP',
+                            ),
                             backgroundColor: cs.primaryContainer,
                             visualDensity: VisualDensity.compact,
                           ),
@@ -199,7 +229,7 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
                               ),
                             ),
                             child: Text(
-                              '🏅 $title',
+                              '印 · $title',
                               style: Theme.of(context)
                                   .textTheme
                                   .labelSmall
@@ -214,18 +244,18 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
                   ],
                   const SizedBox(height: 6),
                   Text(
-                    '淨額 ${m.totalNet >= 0 ? '+${m.totalNet}' : '${m.totalNet}'} · '
-                    '手均 ${m.avgNetPerHand.toStringAsFixed(1)} · '
-                    '勝率 ${(m.winRate * 100).toStringAsFixed(1)}%'
-                    '${report.isPokerOnly ? '' : ' · 自摸率 ${m.zimoRate == null ? '—' : '${(m.zimoRate! * 100).toStringAsFixed(0)}%'} · 出銃率 ${(m.chongRate * 100).toStringAsFixed(1)}%'}',
+                    '淨額 ${widget.settledDecimalNets != null && widget.settledDecimalNets!.containsKey(m.playerId) ? signedMoney(widget.settledDecimalNets![m.playerId]!) : (m.totalNet >= 0 ? '+${m.totalNet}' : '${m.totalNet}')} · '
+                    '手均 ${compactDecimal(widget.settledDecimalNets != null && widget.settledDecimalNets!.containsKey(m.playerId) && m.handsPlayed > 0 ? widget.settledDecimalNets![m.playerId]! / m.handsPlayed : m.avgNetPerHand)} · '
+                    '勝率 ${compactDecimal(m.winRate * 100)}%'
+                    '${report.isPokerOnly ? '' : ' · 自摸率 ${m.zimoRate == null ? '—' : '${(m.zimoRate! * 100).round()}%'} · 出銃率 ${compactDecimal(m.chongRate * 100)}%'}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 6),
                   Text(
                     '進攻 ${m.offenseScore} · 防守 ${m.defenseScore} · 盈虧效率 ${m.efficiencyScore} · '
                     '最大回撤 ${m.maxDrawdown} · 連勝 ${m.maxWinStreak}'
-                    '${m.avgWinningFaan != null ? ' · 均番 ${m.avgWinningFaan!.toStringAsFixed(1)}（最高 ${m.maxWinningFaan} 番）' : ''}'
-                    '${m.avgHorsesHit != null ? ' · 均中馬 ${m.avgHorsesHit!.toStringAsFixed(1)}' : ''}',
+                    '${m.avgWinningFaan != null ? ' · 均番 ${compactDecimal(m.avgWinningFaan!)}（最高 ${m.maxWinningFaan} 番）' : ''}'
+                    '${m.avgHorsesHit != null ? ' · 均中馬 ${compactDecimal(m.avgHorsesHit!)}' : ''}',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: cs.onSurfaceVariant,
                         ),
@@ -234,6 +264,46 @@ class _TechnicalAnalysisViewState extends State<TechnicalAnalysisView> {
               ),
             ),
           ),
+        for (final bp in widget.benchPlayers)
+          if (!report.players.any((m) => m.playerId == bp.id))
+            Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            bp.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        Chip(
+                          label: const Text('候補'),
+                          backgroundColor: cs.secondaryContainer,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '淨額 \$0 · 0 鋪（場邊候補，未入場記鋪）',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
       ],
     );
   }

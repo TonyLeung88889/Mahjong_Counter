@@ -123,6 +123,7 @@ void main() {
   const routes = [
     ('POST', '/admin/reauth'),
     ('GET', '/admin/overview'),
+    ('POST', '/admin/settings/premium-required'),
     ('GET', '/admin/users'),
     ('GET', '/admin/users/x'),
     ('POST', '/admin/users/x/premium'),
@@ -293,6 +294,54 @@ void main() {
       now = now.add(
           const Duration(days: 10) + premiumGrace + const Duration(hours: 1));
       expect((await call('GET', '/friends', token: u)).statusCode, 402);
+    });
+
+    test('一鍵開關全站 Premium 要求：關閉後一般用戶免訂閱可用全部功能，但唔包括管理後台；重啟保留',
+        () async {
+      final (t, _) = await boss();
+      final (u, _) = await register('alice');
+      expect((await call('GET', '/friends', token: u)).statusCode, 402);
+      expect(
+          (await json(await call('GET', '/billing/status', token: u)))[
+              'required'],
+          isTrue);
+
+      // 管理員一鍵關閉 Premium 要求
+      final off = await call('POST', '/admin/settings/premium-required',
+          body: {'required': false}, token: t);
+      expect(off.statusCode, 200);
+      expect((await json(off))['premiumRequired'], isFalse);
+
+      // 一般用戶即刻用到全部網上功能，但依然入唔到管理後台
+      expect((await call('GET', '/friends', token: u)).statusCode, 200);
+      final st = await json(await call('GET', '/billing/status', token: u));
+      expect(st['premium'], isTrue);
+      expect(st['required'], isFalse);
+      expect((await call('GET', '/admin/overview', token: u)).statusCode, 404);
+      expect(
+          (await call('POST', '/admin/settings/premium-required',
+                  body: {'required': true}, token: u))
+              .statusCode,
+          404);
+
+      // 模擬伺服器重啟（即使啟動參數 requirePremium: true，仍保留 DB 設定）
+      build(requirePremium: true);
+      expect((await call('GET', '/friends', token: u)).statusCode, 200);
+      expect(
+          (await json(await call('GET', '/admin/overview', token: t)))[
+              'premiumRequired'],
+          isFalse);
+
+      // 管理員一鍵重開 Premium 要求 → 即刻恢復 402
+      final on = await call('POST', '/admin/settings/premium-required',
+          body: {'required': true}, token: t);
+      expect(on.statusCode, 200);
+      expect((await json(on))['premiumRequired'], isTrue);
+      expect((await call('GET', '/friends', token: u)).statusCode, 402);
+
+      // 有審計紀錄
+      expect(auditFor(db, 'settings.premium_required')['after_json'],
+          contains('true'));
     });
   });
 

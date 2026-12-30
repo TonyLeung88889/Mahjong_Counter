@@ -10,6 +10,7 @@ import '../stats/session_stats.dart';
 import '../sync/sync_service.dart';
 import '../widgets/csv_export_sheet.dart';
 import '../widgets/format.dart';
+import '../widgets/ui.dart';
 import 'friend_profile_screen.dart';
 
 class LedgerScreen extends StatefulWidget {
@@ -22,11 +23,14 @@ class LedgerScreen extends StatefulWidget {
 }
 
 class _LedgerScreenState extends State<LedgerScreen> {
+  static const int _collapsedLimit = 12;
   List<Player> _players = [];
   String? _me;
   List<LedgerRow> _rows = [];
   List<SessionRecord> _records = [];
   bool _loading = true;
+  bool _showAllRows = false;
+  String _selectedGroupId = '';
 
   bool get _loggedIn => widget.api?.me != null;
 
@@ -103,6 +107,20 @@ class _LedgerScreenState extends State<LedgerScreen> {
     final csvFriends = _me == null
         ? const <FriendBalance>[]
         : friendBalances(_me!, _records);
+    final groupLabels = <String, String>{};
+    for (final r in _rows) {
+      if (r.groupId.isNotEmpty) {
+        groupLabels.putIfAbsent(r.groupId, () => r.groupLabel);
+      }
+    }
+    final activeGroupId =
+        (_selectedGroupId.isEmpty || groupLabels.containsKey(_selectedGroupId))
+            ? _selectedGroupId
+            : '';
+    final visibleRows = [
+      for (final r in _rows)
+        if (r.groupId == activeGroupId) r,
+    ];
     return Scaffold(
       appBar: AppBar(
         title: const Text('好友對帳'),
@@ -123,7 +141,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
+          : DesktopCenteredBody(
+              maxWidth: 960,
+              child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
                 if (!_loggedIn) ...[
@@ -150,13 +170,67 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     ),
                   const SizedBox(height: 16),
                 ],
-                Text('分圈子 + 合計',
-                    style: Theme.of(context).textTheme.titleMedium),
+                if (groupLabels.isNotEmpty) ...[
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          key: const Key('ledger-group-all'),
+                          label: const Text('全部圈子合計'),
+                          selected: activeGroupId.isEmpty,
+                          onSelected: (_) => setState(() {
+                            _selectedGroupId = '';
+                            _showAllRows = false;
+                          }),
+                        ),
+                        for (final e in groupLabels.entries) ...[
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            key: ValueKey('ledger-group-${e.key}'),
+                            label: Text(e.value),
+                            selected: activeGroupId == e.key,
+                            onSelected: (_) => setState(() {
+                              _selectedGroupId = e.key;
+                              _showAllRows = false;
+                            }),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        activeGroupId.isEmpty
+                            ? '全部圈子合計（${visibleRows.length} 位牌友）'
+                            : '${groupLabels[activeGroupId] ?? ''}（${visibleRows.length} 位牌友）',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    if (visibleRows.length > _collapsedLimit)
+                      TextButton(
+                        key: const Key('ledger-rows-toggle'),
+                        onPressed: () =>
+                            setState(() => _showAllRows = !_showAllRows),
+                        child: Text(
+                          _showAllRows
+                              ? '收合名單'
+                              : '展開全部 ${visibleRows.length} 位',
+                        ),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 8),
-                if (_rows.isEmpty)
+                if (visibleRows.isEmpty)
                   const Text('未有已找數嘅對帳')
                 else
-                  for (final r in _rows)
+                  for (final r in (_showAllRows
+                      ? visibleRows
+                      : visibleRows.take(_collapsedLimit)))
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       onTap: widget.api == null
@@ -199,6 +273,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     ),
               ],
             ),
+            ),
     );
   }
 }
@@ -213,6 +288,10 @@ List<LedgerRow> buildLedgerRowsFromRecords({
   final buckets = <String, _LedgerAcc>{};
   final latestTitles = <String, String>{};
   final latestDates = <String, DateTime>{};
+  final groupIdByLowerName = <String, String>{
+    for (final e in groupNames.entries)
+      if (e.value.trim().isNotEmpty) e.value.trim().toLowerCase(): e.key,
+  };
 
   void addFlow({
     required String otherId,
@@ -246,11 +325,16 @@ List<LedgerRow> buildLedgerRowsFromRecords({
     if (r.live || !r.nets.containsKey(myId)) continue;
     final transfers =
         r.transfers.isNotEmpty ? r.transfers : pairFlowsFromNets(r.nets);
-    final gid = (r.groupId != null && r.groupId!.isNotEmpty)
-        ? r.groupId!
-        : (r.groupName != null && r.groupName!.isNotEmpty
-            ? 'name:${r.groupName!}'
-            : '');
+    final rawGid = r.groupId?.trim() ?? '';
+    final rawGName = r.groupName?.trim() ?? '';
+    final matchedLocalGid =
+        rawGName.isEmpty ? null : groupIdByLowerName[rawGName.toLowerCase()];
+    final gid = (rawGid.isNotEmpty && groupNames.containsKey(rawGid))
+        ? rawGid
+        : (matchedLocalGid ??
+            (rawGid.isNotEmpty
+                ? rawGid
+                : (rawGName.isNotEmpty ? 'name:$rawGName' : '')));
     final gLabel = gid.isEmpty
         ? ''
         : (groupNames[gid] ?? r.groupName ?? '已刪除圈子');

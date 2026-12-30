@@ -11,7 +11,7 @@ class AppDatabase {
   final Database db;
 
   static const fileName = 'mahjong_counter.sqlite';
-  static const schemaVersion = 14;
+  static const schemaVersion = 15;
 
   /// 用 sqflite 自己嘅資料庫位置（唔靠 path_provider：佢新版經 JNI，
   /// 喺部分 release 機會喺開機時拋錯／卡住）。舊版放喺 Documents 嘅檔會盡量搬過嚟。
@@ -148,6 +148,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo12(db);
         await _upgradeTo13(db);
         await _upgradeTo14(db);
+        await _upgradeTo15(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAuthTables(db);
@@ -163,6 +164,7 @@ CREATE TABLE pair_balances (
         await _upgradeTo12(db);
         await _upgradeTo13(db);
         await _upgradeTo14(db);
+        await _upgradeTo15(db);
       },
     );
     return AppDatabase._(database);
@@ -383,6 +385,38 @@ CREATE TABLE IF NOT EXISTS day_session_games (
     if (!names.contains('group_id')) {
       await db.execute('ALTER TABLE day_sessions ADD COLUMN group_id TEXT');
     }
+  }
+
+  /// v15：全日局雲端同步欄位與刪除佇列（tombstones）。
+  static Future<void> _upgradeTo15(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(day_sessions)');
+    if (cols.isNotEmpty) {
+      final names = {for (final c in cols) c['name'] as String};
+      if (!names.contains('updated_at')) {
+        await db.execute(
+          'ALTER TABLE day_sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0',
+        );
+        await db.execute(
+          'UPDATE day_sessions SET updated_at = created_at WHERE updated_at = 0',
+        );
+      }
+      if (!names.contains('synced_at')) {
+        await db.execute(
+          'ALTER TABLE day_sessions ADD COLUMN synced_at INTEGER',
+        );
+      }
+      if (!names.contains('dirty')) {
+        await db.execute(
+          'ALTER TABLE day_sessions ADD COLUMN dirty INTEGER NOT NULL DEFAULT 1',
+        );
+      }
+    }
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS day_session_tombstones (
+  day_session_id TEXT PRIMARY KEY,
+  deleted_at INTEGER NOT NULL
+);
+''');
   }
 
   /// v11：§33 audit + poker action outbox（client_id 去重）。

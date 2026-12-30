@@ -84,10 +84,11 @@ class CandidateLoader {
   Future<List<Candidate>> load({
     String? exceptSession,
     bool checkBusy = true,
+    List<({String id, String name})>? prefetchedFriends,
   }) async {
     final local = await repo.allPlayers();
     final links = await repo.accountLinks();
-    final friends = await _friends();
+    final friends = prefetchedFriends ?? await _friends();
     final me = api?.me;
     // 容許同一帳號同時開多場進行中牌局，不再將玩家標為「牌局中」。
     const busy = <String>{};
@@ -103,17 +104,61 @@ class CandidateLoader {
     );
   }
 
+  /// 候選人 + 分類（只讀本機快取，唔等網絡，供即時渲染用）。
+  Future<RosterData> loadLocalOnly({
+    String? exceptSession,
+    bool checkBusy = true,
+  }) async {
+    final results = await Future.wait([
+      repo.allPlayers(),
+      repo.accountLinks(),
+      _cachedFriends(),
+      repo.getKv('me_player_id'),
+      repo.allGroups(),
+      repo.groupMembership(),
+    ]);
+    final local = results[0] as List<Player>;
+    final links = results[1] as Map<String, String>;
+    final friends = results[2] as List<({String id, String name})>? ?? const [];
+    final meHint = results[3] as String?;
+    final groups = results[4] as List<SavedGroup>;
+    final membership = results[5] as Map<String, Set<String>>;
+    final me = api?.me;
+    return RosterData(
+      candidates: buildCandidates(
+        localPlayers: [for (final p in local) (id: p.id, name: p.name)],
+        accountLinks: links,
+        friends: friends,
+        busyAccounts: const <String>{},
+        me: me == null
+            ? null
+            : (id: me.id, name: me.displayName, username: me.username),
+        mePlayerHint: meHint,
+      ),
+      groups: groups,
+      membership: membership,
+    );
+  }
+
   /// 候選人 + 分類（同圈子共用 groups／group_members）。
   Future<RosterData> loadAll({
     String? exceptSession,
     bool checkBusy = true,
   }) async {
-    await _hydrateGuildMembersFromServer();
+    final prefetchedFriends = await _hydrateGuildMembersFromServer();
+    final results = await Future.wait([
+      load(
+        exceptSession: exceptSession,
+        checkBusy: checkBusy,
+        prefetchedFriends: prefetchedFriends,
+      ),
+      repo.allGroups(),
+      repo.groupMembership(),
+    ]);
     return RosterData(
-      candidates:
-          await load(exceptSession: exceptSession, checkBusy: checkBusy),
-      groups: await repo.allGroups(),
-      membership: await repo.groupMembership(),
+      candidates: results[0] as List<Candidate>,
+      groups: results[1] as List<SavedGroup>,
+      membership: results[2] as Map<String, Set<String>>,
     );
   }
 
@@ -122,20 +167,31 @@ class CandidateLoader {
   /// **唔可以**覆蓋本機尚未上傳（dirty）嘅成員改動——否則好友頁
   /// 「編輯分類／加人」儲存後 `_reload` 會即刻用伺服器舊名單蓋走剛加嘅人，
   /// 再 sync 仲會把錯名單推上雲。
-  Future<void> _hydrateGuildMembersFromServer() async {
+  Future<List<({String id, String name})>?> _hydrateGuildMembersFromServer() async {
     final api = this.api;
-    if (api == null || api.me == null || !api.hasServer) return;
+    if (api == null || api.me == null || !api.hasServer) return null;
     try {
-      final remote = await api.listGroups().timeout(const Duration(seconds: 4));
-      final links = await repo.accountLinks();
+      final fetched = await Future.wait([
+        api.listGroups().timeout(const Duration(seconds: 4)),
+        _friends(),
+      ]);
+      final remote = fetched[0] as List<Map<String, dynamic>>;
+      final friendsList = fetched[1] as List<({String id, String name})>;
+      final links = Map<String, String>.from(await repo.accountLinks());
       final byAccount = {for (final e in links.entries) e.value: e.key};
       final mePid = await repo.ensureMePlayer(
         accountId: api.me!.id,
         displayName: api.me!.displayName,
       );
       byAccount[api.me!.id] = mePid;
+      links[mePid] = api.me!.id;
       final dirtyIds = await repo.dirtyGroupIds();
-      final friendIds = {for (final f in await _friends()) f.id};
+      final friendIds = {for (final f in friendsList) f.id};
+      final localGroupsById = {for (final g in await repo.allGroups()) g.id: g};
+      final existingMembersByGroup = await repo.groupMemberIds();
+      final localPlayers = [
+        for (final p in await repo.allPlayers()) (id: p.id, name: p.name),
+      ];
       for (final g in remote) {
         if (g['deletedAt'] != null) continue;
         final gid = g['id'] as String?;
@@ -157,11 +213,9 @@ class CandidateLoader {
             final isFriend = friendIds.contains(accountId);
             String? reuse;
             if (isFriend) {
-              final locals = await repo.allPlayers();
-              final links = await repo.accountLinks();
               reuse = uniqueUnlinkedLocalId(
                 name: display,
-                localPlayers: [for (final p in locals) (id: p.id, name: p.name)],
+                localPlayers: localPlayers,
                 accountLinks: links,
                 usedPlayers: byAccount.values.toSet(),
               );
@@ -174,13 +228,16 @@ class CandidateLoader {
               markSessionsPending: isFriend && reuse != null,
             );
             byAccount[accountId] = pid;
+            links[pid] = accountId;
+            if (reuse == null) {
+              localPlayers.add((id: pid, name: display));
+            }
           } else if (display != '牌友') {
             await repo.upsertPlayer(Player(id: pid, name: display));
           }
           localMembers.add(pid);
         }
-        final groups = await repo.allGroups();
-        final local = groups.where((x) => x.id == gid).firstOrNull;
+        final local = localGroupsById[gid];
         if (local == null) {
           // 成員新加入或未完成完整 sync 時，即刻把伺服器圈子寫入本機，確保「我的圈子」即時見到聊天入口。
           await repo.upsertSyncedGroup(
@@ -198,11 +255,9 @@ class CandidateLoader {
         // dirty：本機較新（例如啱啱加咗好友入圈子），唔好 replace。
         if (!dirtyIds.contains(gid)) {
           // 保留本機未連結帳號嘅牌友（伺服器只存 accountId，唔好覆蓋本機分類）
-          final existingLocal =
-              (await repo.groupMemberIds())[gid] ?? const <String>{};
-          final freshLinks = await repo.accountLinks();
+          final existingLocal = existingMembersByGroup[gid] ?? const <String>{};
           for (final pid in existingLocal) {
-            if (!freshLinks.containsKey(pid)) localMembers.add(pid);
+            if (!links.containsKey(pid)) localMembers.add(pid);
           }
           await repo.replaceGroupMembers(gid, localMembers);
         }
@@ -212,8 +267,10 @@ class CandidateLoader {
           iAmOwner: g['iAmOwner'] == true,
         );
       }
+      return friendsList;
     } catch (_) {
       // 離線／逾時：用本機名單
+      return null;
     }
   }
 

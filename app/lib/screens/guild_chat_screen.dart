@@ -24,10 +24,12 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
   bool _loading = true;
   String? _error;
   bool _sending = false;
+  bool _offline = false;
 
   @override
   void initState() {
     super.initState();
+    _offline = !widget.api.hasServer || widget.api.me == null;
     _load();
   }
 
@@ -38,17 +40,33 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
     super.dispose();
   }
 
+  String _formatTime(Object? raw) {
+    final ms = raw is num ? raw.toInt() : int.tryParse('$raw');
+    if (ms == null || ms <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
+    final now = DateTime.now();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+      return '$hh:$mm';
+    }
+    return '${dt.month}/${dt.day} $hh:$mm';
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final list = await widget.api.listGroupMessages(widget.group.id);
+      final list = await widget.api
+          .listGroupMessages(widget.group.id)
+          .timeout(const Duration(seconds: 8));
       if (!mounted) return;
       setState(() {
         _msgs = list;
         _loading = false;
+        _offline = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scroll.hasClients) {
@@ -58,7 +76,15 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message;
+        _offline = e.isOffline;
+        _error = e.isOffline ? '目前離線，未能載入圈子訊息' : e.message;
+        _loading = false;
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _offline = true;
+        _error = '無法連線至伺服器，未能載入圈子訊息';
         _loading = false;
       });
     }
@@ -69,12 +95,15 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
     if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
-      final m = await widget.api.postGroupMessage(widget.group.id, body: text);
+      final m = await widget.api
+          .postGroupMessage(widget.group.id, body: text)
+          .timeout(const Duration(seconds: 8));
       if (!mounted) return;
       _input.clear();
       setState(() {
         _msgs = [..._msgs, m];
         _sending = false;
+        _offline = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scroll.hasClients) {
@@ -87,9 +116,28 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _sending = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      setState(() {
+        _sending = false;
+        if (e.isOffline) _offline = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.isOffline ? '目前離線，訊息發送失敗，請檢查網絡後重試' : e.message,
+          ),
+        ),
+      );
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _offline = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('目前離線或連線逾時，訊息發送失敗，請稍後重試'),
+        ),
+      );
     }
   }
 
@@ -133,15 +181,108 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
   @override
   Widget build(BuildContext context) {
     final me = widget.api.me?.id;
+    final myDisplay = (widget.api.me?.displayName ?? '').trim();
+    final myUser = (widget.api.me?.username ?? '').trim();
     return Scaffold(
-      appBar: AppBar(title: Text(widget.group.name)),
+      appBar: AppBar(
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                widget.group.name,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (_offline) ...[
+              const SizedBox(width: 8),
+              Container(
+                key: const Key('chat-offline-badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3CD),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  '離線',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF7A5200),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          IconButton(
+            key: const Key('chat-refresh'),
+            tooltip: '重新整理',
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: Column(
         children: [
+          if (_offline)
+            Material(
+              key: const Key('chat-offline-banner'),
+              color: const Color(0xFFFFF3CD),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.wifi_off,
+                      size: 16,
+                      color: Color(0xFF7A5200),
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '目前離線，暫時未能收發圈子訊息',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF7A5200),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _loading ? null : _load,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text('重試'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                    ? Center(child: Text(_error!))
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(_error!, textAlign: TextAlign.center),
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                onPressed: _load,
+                                icon: const Icon(Icons.refresh, size: 18),
+                                label: const Text('重試'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
                     : _msgs.isEmpty
                         ? const Center(child: Text('未有訊息'))
                         : ListView.builder(
@@ -152,9 +293,22 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
                               final m = _msgs[i];
                               final mine = m['authorId'] == me;
                               final canDelete = mine || widget.group.iAmOwner;
-                              final name = (m['displayName'] as String?) ??
-                                  (m['username'] as String?) ??
-                                  '';
+                              final rawDisplay =
+                                  (m['displayName'] as String?)?.trim() ?? '';
+                              final rawUser =
+                                  (m['username'] as String?)?.trim() ?? '';
+                              final senderName = rawDisplay.isNotEmpty
+                                  ? rawDisplay
+                                  : (rawUser.isNotEmpty
+                                      ? rawUser
+                                      : (mine
+                                          ? (myDisplay.isNotEmpty
+                                              ? myDisplay
+                                              : (myUser.isNotEmpty
+                                                  ? myUser
+                                                  : '我'))
+                                          : '成員'));
+                              final timeText = _formatTime(m['createdAt']);
                               return Align(
                                 alignment: mine
                                     ? Alignment.centerRight
@@ -202,15 +356,43 @@ class _GuildChatScreenState extends State<GuildChatScreen> {
                                               ? CrossAxisAlignment.end
                                               : CrossAxisAlignment.start,
                                           children: [
-                                            if (!mine)
-                                              Text(
-                                                name,
-                                                style: const TextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: Color(0x991C140E),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    senderName,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: mine
+                                                          ? const Color(
+                                                              0xCCFFFFFF)
+                                                          : const Color(
+                                                              0x991C140E),
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
+                                                if (timeText.isNotEmpty) ...[
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    timeText,
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      color: mine
+                                                          ? const Color(
+                                                              0xB3FFFFFF)
+                                                          : const Color(
+                                                              0x731C140E),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
                                             Text(
                                               m['body'] as String? ?? '',
                                               style: TextStyle(

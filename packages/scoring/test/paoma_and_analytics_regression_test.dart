@@ -76,6 +76,8 @@ void main() {
       expect(a.titles, contains('連勝推土機'));
       expect(a.titles, contains('零出銃鐵壁'));
       expect(a.titles, contains('滿貫爆棚王'));
+      // 樣本少於 10 鋪時，風格定位唔應直接判定為高門檻稱號（如攻守兼備雀聖／無雙雀神）
+      expect(a.styleTag, '初試啼聲（樣本偏少）');
     });
   });
 }

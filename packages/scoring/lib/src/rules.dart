@@ -1,3 +1,4 @@
+import 'dealer_state.dart';
 import 'models.dart';
 import 'paoma.dart';
 import 'poker.dart';
@@ -59,7 +60,15 @@ class RuleSet {
     this.falseHuBao = false,
     this.jackpotEnabled = false,
     this.jackpotAntePerHand,
+    this.startDealerSeat = 0,
+    this.drawDealerRule = DrawDealerRule.pass,
   });
+
+  /// 起始莊家座位（0=東, 1=南, 2=西, 3=北；預設東位起莊）。
+  final int startDealerSeat;
+
+  /// 流局時莊家規則（預設過莊；北圈北流局強制冧莊）。
+  final DrawDealerRule drawDealerRule;
 
   /// 港麻（清章）炸糊包自摸：false（預設，同 1.0.5 前一樣）＝每位對手收一份
   /// 爆番「自摸每家」；true＝每位對手當自己爆番自摸、由炸糊者包晒（收三家份）。
@@ -258,6 +267,8 @@ class RuleSet {
         if (!isPaoma && !isPoker) 'jackpotEnabled': jackpotEnabled,
         if (!isPaoma && !isPoker && jackpotAntePerHand != null)
           'jackpotAntePerHand': jackpotAntePerHand,
+        if (!isPoker) 'startDealerSeat': startDealerSeat,
+        if (!isPoker) 'drawDealerRule': drawDealerRule.name,
       };
 
   factory RuleSet.fromJson(Map<String, dynamic> json) {
@@ -302,6 +313,12 @@ class RuleSet {
           hkOnly && (json['jackpotEnabled'] as bool? ?? false),
       jackpotAntePerHand:
           hkOnly ? json['jackpotAntePerHand'] as int? : null,
+      startDealerSeat:
+          ((json['startDealerSeat'] as num?)?.toInt() ?? 0).clamp(0, 3),
+      drawDealerRule: DrawDealerRule.values.firstWhere(
+        (e) => e.name == json['drawDealerRule'],
+        orElse: () => DrawDealerRule.pass,
+      ),
     );
   }
 

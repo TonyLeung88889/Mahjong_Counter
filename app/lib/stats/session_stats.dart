@@ -372,6 +372,38 @@ class SharedSession {
   final num between;
 }
 
+class HeadToHeadPeriod {
+  HeadToHeadPeriod({
+    required this.year,
+    this.month,
+    required this.sessions,
+  });
+
+  final int year;
+
+  /// 1–12；年度統計係 null。
+  final int? month;
+
+  /// 該時段一齊打過嘅場（新到舊）。
+  final List<SharedSession> sessions;
+
+  String get key => month == null
+      ? '$year'
+      : '${year.toString().padLeft(4, '0')}-${month!.toString().padLeft(2, '0')}';
+
+  String get label => month == null ? '$year年' : '$year年$month月';
+
+  int get games => sessions.length;
+
+  /// 正數 = 佢總共俾咗你；負數 = 你總共輸咗俾佢。
+  num get net => sessions.fold<num>(0, (s, e) => s + e.between);
+
+  int get myNet => sessions.fold(0, (s, e) => s + e.myNet);
+  int get theirNet => sessions.fold(0, (s, e) => s + e.theirNet);
+  int get myBetter => sessions.where((e) => e.myNet > e.theirNet).length;
+  int get theirBetter => sessions.where((e) => e.theirNet > e.myNet).length;
+}
+
 class HeadToHead {
   HeadToHead({required this.otherId, required this.sessions});
 
@@ -391,6 +423,58 @@ class HeadToHead {
   /// 同場比較，你嗰場淨額高過佢就算你勝。
   int get myBetter => sessions.where((e) => e.myNet > e.theirNet).length;
   int get theirBetter => sessions.where((e) => e.theirNet > e.myNet).length;
+
+  /// 每年對戰統計（新到舊）。
+  List<HeadToHeadPeriod> get byYear {
+    final map = <int, List<SharedSession>>{};
+    for (final s in sessions) {
+      final y = s.session.startedAt.toLocal().year;
+      map.putIfAbsent(y, () => <SharedSession>[]).add(s);
+    }
+    final years = map.keys.toList()..sort((a, b) => b.compareTo(a));
+    return [
+      for (final y in years) HeadToHeadPeriod(year: y, sessions: map[y]!),
+    ];
+  }
+
+  /// 每年每月對戰統計（新到舊）。
+  List<HeadToHeadPeriod> get byMonth {
+    final map = <int, List<SharedSession>>{};
+    final meta = <int, ({int year, int month})>{};
+    for (final s in sessions) {
+      final d = s.session.startedAt.toLocal();
+      final k = d.year * 100 + d.month;
+      map.putIfAbsent(k, () => <SharedSession>[]).add(s);
+      meta[k] = (year: d.year, month: d.month);
+    }
+    final keys = map.keys.toList()..sort((a, b) => b.compareTo(a));
+    return [
+      for (final k in keys)
+        HeadToHeadPeriod(
+          year: meta[k]!.year,
+          month: meta[k]!.month,
+          sessions: map[k]!,
+        ),
+    ];
+  }
+
+  /// 有對戰紀錄嘅年份（新到舊）。
+  List<int> get availableYears => [for (final p in byYear) p.year];
+}
+
+/// 按本地年份／月份篩選牌局；year 或 month 為 null 代表唔限。
+List<SessionRecord> filterByPeriod(
+  Iterable<SessionRecord> records, {
+  int? year,
+  int? month,
+}) {
+  if (year == null && month == null) return records.toList();
+  return [
+    for (final r in records)
+      if ((year == null || r.startedAt.toLocal().year == year) &&
+          (month == null || r.startedAt.toLocal().month == month))
+        r,
+  ];
 }
 
 HeadToHead headToHead(

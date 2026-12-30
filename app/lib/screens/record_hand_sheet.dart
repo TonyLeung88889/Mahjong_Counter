@@ -3,6 +3,8 @@ import 'package:scoring/scoring.dart';
 
 import '../state/game_controller.dart';
 import '../theme.dart';
+import '../widgets/format.dart';
+import '../widgets/ui.dart';
 
 Future<void> showRecordHandSheet(
   BuildContext context,
@@ -63,6 +65,7 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
   bool _bao = false;
   bool _falseHu = false;
   bool _isDraw = false;
+  bool _dealerTenpai = false;
   String? _baoPlayer;
   late int _faan;
   int _horses = 0;
@@ -73,6 +76,33 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
   List<Player> get _players => _isEditing
       ? widget.game.session.seatsAtHand(widget.editingHand!.index)
       : widget.game.players;
+
+  bool _isSelf(Player p) {
+    final meId = widget.game.mePlayerId;
+    if (meId != null && p.id == meId) return true;
+    final meName = widget.game.api?.me?.displayName.trim().toLowerCase();
+    return meName != null &&
+        meName.isNotEmpty &&
+        p.name.trim().toLowerCase() == meName;
+  }
+
+  Widget _playerChipLabel(Player p) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 132),
+            child: Text(
+              p.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (_isSelf(p)) ...[
+            const SizedBox(width: 4),
+            const SelfBadge(compact: true),
+          ],
+        ],
+      );
 
   @override
   void initState() {
@@ -86,6 +116,7 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
       _selfDraw = h.type == HandType.selfDraw;
       _falseHu = h.type == HandType.falseHu;
       _isDraw = h.type == HandType.draw;
+      _dealerTenpai = (h.note ?? '').contains(kDealerTenpaiMarker);
       _bao = h.baoPlayerId != null;
       _baoPlayer = h.baoPlayerId;
       _faan = _rules.isPaoma
@@ -121,7 +152,11 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
 
   HandDraft _buildDraft() {
     if (_isDraw) {
-      return const HandDraft(type: HandType.draw, winnerIds: []);
+      return HandDraft(
+        type: HandType.draw,
+        winnerIds: const [],
+        note: _dealerTenpai ? kDealerTenpaiMarker : null,
+      );
     }
     if (_falseHu) {
       return HandDraft(
@@ -142,8 +177,12 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
     );
   }
 
+  bool get _missingBaoPlayer =>
+      !_isDraw && !_falseHu && _selfDraw && _bao && _baoPlayer == null;
+
   /// 入數前即時試算，明確顯示每位玩家增減金額，杜絕按錯人或算錯人。
   String? _liveScoreSummary() {
+    if (_missingBaoPlayer) return null;
     try {
       final res = ScoreEngine(_rules).score(
         index: widget.editingHand?.index ?? widget.game.session.nextIndex,
@@ -164,6 +203,10 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
   }
 
   Future<void> _submit() async {
+    if (_missingBaoPlayer) {
+      setState(() {});
+      return;
+    }
     final draft = _buildDraft();
     if (_isEditing) {
       final ok = await widget.game.editHand(widget.editingHand!.index, draft);
@@ -175,10 +218,19 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
       }
       return;
     }
+    final messenger = ScaffoldMessenger.maybeOf(context);
     await widget.game.record(draft);
     if (!mounted) return;
     if (widget.game.error == null) {
       Navigator.pop(context);
+      messenger?.clearSnackBars();
+      messenger?.showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(milliseconds: 1800),
+          content: Text('搞掂，記低咗！'),
+        ),
+      );
     } else {
       setState(() {});
     }
@@ -199,11 +251,23 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              _isEditing
-                  ? '修改第 ${widget.editingHand!.index} 鋪'
-                  : (_rules.isPaoma ? '記一鋪 · 跑馬仔' : '記一鋪'),
-              style: Theme.of(context).textTheme.titleLarge,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _isEditing
+                        ? '修改第 ${widget.editingHand!.index} 鋪'
+                        : (_rules.isPaoma ? '記一鋪 · 跑馬仔' : '記一鋪'),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('record-close'),
+                  tooltip: '取消',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
             const SizedBox(height: 4),
             Text(
@@ -213,7 +277,7 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            if (_isEditing)
+            if (_isEditing) ...[
               SwitchListTile(
                 key: const Key('edit-hand-draw'),
                 contentPadding: EdgeInsets.zero,
@@ -226,15 +290,25 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                   }
                 }),
               ),
+              if (_isDraw && _rules.drawDealerRule == DrawDealerRule.tenpaiStay)
+                SwitchListTile(
+                  key: const Key('edit-hand-dealer-tenpai'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('莊家聽牌（冧莊）'),
+                  value: _dealerTenpai,
+                  onChanged: (v) => setState(() => _dealerTenpai = v),
+                ),
+            ],
             if (!_isDraw) ...[
               if (_falseHu) ...[
                 Text('邊個炸糊', style: Theme.of(context).textTheme.titleSmall),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
                     for (final p in players)
                       ChoiceChip(
-                        label: Text(p.name),
+                        label: _playerChipLabel(p),
                         selected: _discarder == p.id,
                         onSelected: (v) =>
                             setState(() => _discarder = v ? p.id : null),
@@ -250,11 +324,12 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 Wrap(
                   key: const Key('record-winners'),
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
                     for (final p in players)
                       FilterChip(
                         key: Key('record-winner-${p.id}'),
-                        label: Text(p.name),
+                        label: _playerChipLabel(p),
                         selected: _winners.contains(p.id),
                         onSelected: (v) {
                           setState(() {
@@ -309,10 +384,11 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                   Text('出銃者', style: Theme.of(context).textTheme.titleSmall),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 6,
                     children: [
                       for (final p in players)
                         ChoiceChip(
-                          label: Text(p.name),
+                          label: _playerChipLabel(p),
                           selected: _discarder == p.id,
                           onSelected: _winners.contains(p.id)
                               ? null
@@ -337,11 +413,12 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 if (_selfDraw && _bao)
                   Wrap(
                     spacing: 8,
+                    runSpacing: 6,
                     children: [
                       for (final p in players)
                         if (!_winners.contains(p.id))
                           ChoiceChip(
-                            label: Text(p.name),
+                            label: _playerChipLabel(p),
                             selected: _baoPlayer == p.id,
                             onSelected: (v) =>
                                 setState(() => _baoPlayer = v ? p.id : null),
@@ -386,22 +463,81 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                     ),
                   ],
                 ] else ...[
-                  Text(
-                    '3. 番數：$_faan（\$${_rules.payoutForFaan(_faan)}）',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
+                  Builder(builder: (_) {
+                    final base = _rules.payoutForFaan(_faan);
+                    final zimoEach = _rules.selfDrawShare(_faan);
+                    final zimoTotal = _rules.selfDrawTotal(_faan);
+                    final zimoSplit = _rules.zimoRuleVersion >= 3
+                        ? selfDrawSplitLabel(
+                            zimoTotal,
+                            losers: (_players.length - 1).clamp(1, 3),
+                          )
+                        : '每家 \$$zimoEach';
+                    final title = _selfDraw
+                        ? '3. 番數：$_faan（自摸$zimoSplit · 共收 \$$zimoTotal）'
+                        : (_rules.chongMode == ChongMode.half
+                            ? '3. 番數：$_faan（半銃共收 \$$base）'
+                            : '3. 番數：$_faan（全銃 \$$base）');
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        if (!_selfDraw && _rules.chongMode == ChongMode.half) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            '半銃規則：出銃者付 50%（\$${base ~/ 2}）、另兩家各付 25%（\$${base ~/ 4}）',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                        if (_selfDraw && _faan == 0) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            '雞糊自摸：每家至少 \$$zimoEach，共收 \$$zimoTotal（雞糊不按 1.5 倍拆小數）',
+                            key: const Key('record-chicken-zimo-note'),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  }),
+                  if (_rules.minFaan > 0) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${_rules.minFaan} 番起糊（低於 ${_rules.minFaan} 番／雞糊不可選）',
+                      key: const Key('record-min-faan-warning'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.lacquerDark,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
                   Wrap(
+                    key: const Key('record-faan-options'),
                     spacing: 8,
-                    runSpacing: 6,
+                    runSpacing: 8,
                     children: [
-                      // 只去到封頂番
+                      // 只去到封頂番；低於起糊番數停用不可選
                       for (final n in _rules.faanOptions())
                         ChoiceChip(
+                          key: Key('record-faan-$n'),
                           label: Text(
-                            '${n == 0 ? '雞' : n} \$${_rules.payoutForFaan(n)}',
+                            '${n == 0 ? '雞' : n} \$${_selfDraw ? _rules.selfDrawTotal(n) : _rules.payoutForFaan(n)}',
                           ),
                           selected: _faan == n,
-                          onSelected: (_) => setState(() => _faan = n),
+                          onSelected: n < _rules.minFaan
+                              ? null
+                              : (_) => setState(() => _faan = n),
                         ),
                     ],
                   ),
@@ -442,31 +578,49 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                   child: const Text('取消炸糊，改記普通鋪'),
                 ),
             ],
-            if (preview != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                key: const Key('record-payout-preview'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.goldSoft,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: AppColors.gold.withValues(alpha: 0.6),
-                  ),
-                ),
-                child: Text(
-                  preview,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                    color: AppColors.ink,
-                  ),
+            const SizedBox(height: 10),
+            Container(
+              key: preview != null
+                  ? const Key('record-payout-preview')
+                  : const Key('record-payout-placeholder'),
+              constraints: const BoxConstraints(minHeight: 40),
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: _missingBaoPlayer
+                    ? const Color(0x149E1B1B)
+                    : (preview != null
+                        ? AppColors.goldSoft
+                        : const Color(0x0D1C140E)),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: _missingBaoPlayer
+                      ? AppColors.lacquerDark.withValues(alpha: 0.55)
+                      : (preview != null
+                          ? AppColors.gold.withValues(alpha: 0.6)
+                          : const Color(0x221C140E)),
                 ),
               ),
-            ],
+              child: Text(
+                _missingBaoPlayer
+                    ? '已開包自摸，請先揀選邊位包自摸'
+                    : (preview ?? '揀齊食糊同出銃／自摸後會即時顯示試算金額'),
+                style: TextStyle(
+                  fontWeight: (_missingBaoPlayer || preview != null)
+                      ? FontWeight.w700
+                      : FontWeight.w500,
+                  fontSize: 13,
+                  color: _missingBaoPlayer
+                      ? AppColors.lacquerDark
+                      : (preview != null
+                          ? AppColors.ink
+                          : const Color(0x881C140E)),
+                ),
+              ),
+            ),
             if (widget.game.error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -476,10 +630,22 @@ class _RecordHandSheetState extends State<_RecordHandSheet> {
                 ),
               ),
             const SizedBox(height: 16),
-            FilledButton(
-              key: const Key('record-submit'),
-              onPressed: _submit,
-              child: Text(_isEditing ? '儲存修改' : '入數'),
+            Row(
+              children: [
+                OutlinedButton(
+                  key: const Key('record-cancel'),
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('record-submit'),
+                    onPressed: _missingBaoPlayer ? null : _submit,
+                    child: Text(_isEditing ? '儲存修改' : '入數'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

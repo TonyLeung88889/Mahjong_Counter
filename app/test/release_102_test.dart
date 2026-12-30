@@ -459,7 +459,7 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         api = ApiClient();
         await tester.runAsync(seedModes);
-        await pumpAt(tester, ProfileScreen(api: api, repo: repo), height: 2400);
+        await pumpAt(tester, ProfileScreen(api: api, repo: repo), height: 2800);
         expect(find.text('港麻局'), findsOneWidget);
         expect(find.text('跑馬局'), findsOneWidget);
         await tester.tap(find.text('跑馬仔'));

@@ -3,6 +3,7 @@ library;
 export 'src/analytics.dart';
 export 'src/compliance.dart';
 export 'src/day_session.dart';
+export 'src/dealer_state.dart';
 export 'src/game_stats.dart';
 export 'src/models.dart';
 export 'src/paoma.dart';

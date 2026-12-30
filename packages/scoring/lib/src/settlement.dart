@@ -165,3 +165,118 @@ Map<String, int> adjustSessionNets(
   }
   return {for (var i = 0; i < ids.length; i++) ids[i]: out[i]};
 }
+
+/// 精確小數轉帳（用於 ÷2／÷5／÷10 或上限縮放後零誤差、完全對稱找數）。
+class DecimalTransfer {
+  const DecimalTransfer({
+    required this.fromId,
+    required this.toId,
+    required this.amount,
+  });
+
+  final String fromId;
+  final String toId;
+  final double amount;
+}
+
+/// 找數金額格式化：整數不帶小數（120）；一位有效小數顯示 1 位（3.2）；兩位有效小數顯示 2 位（3.33）。
+String formatDecimalAmount(num amount) {
+  final cents = (amount.abs() * 100).round();
+  if (cents % 100 == 0) return (cents ~/ 100).toString();
+  if (cents % 10 == 0) return (cents / 100.0).toStringAsFixed(1);
+  return (cents / 100.0).toStringAsFixed(2);
+}
+
+/// 找數前精確調整場淨額（保留至小數點後兩位／仙級，零誤差、對稱且合計嚴格為 0）。
+/// 例如 `+16 / 0 / -8 / -8` 配 `÷5`（scale=0.2）→ `+3.2 / 0 / -1.6 / -1.6`。
+Map<String, double> adjustSessionNetsDecimal(
+  Map<String, int> nets, {
+  double scale = 1,
+  int? capAbs,
+}) {
+  if (nets.isEmpty) return {};
+  var f = scale;
+  if (f <= 0) {
+    throw ArgumentError('scale 要 > 0');
+  }
+  if (capAbs != null && capAbs > 0) {
+    var maxAbs = 0;
+    for (final v in nets.values) {
+      final a = v.abs();
+      if (a > maxAbs) maxAbs = a;
+    }
+    if (maxAbs > capAbs) {
+      f *= capAbs / maxAbs;
+    }
+  }
+  if ((f - 1).abs() < 1e-12) {
+    return {for (final e in nets.entries) e.key: e.value.toDouble()};
+  }
+  final ids = nets.keys.toList();
+  final exactCents = [for (final id in ids) nets[id]! * f * 100.0];
+  final outCents = [for (final x in exactCents) x.round()];
+  var sum = 0;
+  for (final v in outCents) {
+    sum += v;
+  }
+  if (sum != 0) {
+    final order = List<int>.generate(ids.length, (i) => i)
+      ..sort((a, b) {
+        final ea = (exactCents[a] - outCents[a]).abs();
+        final eb = (exactCents[b] - outCents[b]).abs();
+        final c = eb.compareTo(ea);
+        if (c != 0) return c;
+        return nets[ids[b]]!.abs().compareTo(nets[ids[a]]!.abs());
+      });
+    var k = 0;
+    while (sum != 0 && k < order.length * 4) {
+      final i = order[k % order.length];
+      if (sum > 0) {
+        outCents[i] -= 1;
+        sum -= 1;
+      } else {
+        outCents[i] += 1;
+        sum += 1;
+      }
+      k++;
+    }
+  }
+  return {for (var i = 0; i < ids.length; i++) ids[i]: outCents[i] / 100.0};
+}
+
+/// 精確小數最少筆數轉帳（底層以整數仙計算，避免浮點誤差，合計嚴格為 0）。
+List<DecimalTransfer> settleDecimal(Map<String, double> nets) {
+  final centsMap = {
+    for (final e in nets.entries) e.key: (e.value * 100).round(),
+  };
+  final rawTransfers = settle(centsMap);
+  return [
+    for (final t in rawTransfers)
+      DecimalTransfer(
+        fromId: t.fromId,
+        toId: t.toId,
+        amount: t.amount / 100.0,
+      ),
+  ];
+}
+
+String formatDecimalSettlementText({
+  required String title,
+  required List<Player> players,
+  required List<DecimalTransfer> transfers,
+}) {
+  final names = {for (final p in players) p.id: p.name};
+  final buf = StringBuffer(title);
+  buf.writeln();
+  if (transfers.isEmpty) {
+    buf.writeln('冇需要轉帳，打和。');
+  } else {
+    for (final t in transfers) {
+      buf.writeln(
+        '${names[t.fromId] ?? t.fromId} → ${names[t.toId] ?? t.toId}  \$${formatDecimalAmount(t.amount)}',
+      );
+    }
+  }
+  buf.writeln('已對過數，淨額加總 = 0');
+  return buf.toString();
+}

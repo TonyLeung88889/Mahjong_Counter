@@ -7,7 +7,9 @@ import '../main.dart';
 import '../widgets/avatar.dart';
 import '../widgets/busy_button.dart';
 import '../widgets/confirm_settle.dart';
+import '../theme.dart';
 import '../widgets/legal_notice.dart';
+import '../widgets/ui.dart';
 import 'correction_sheet.dart';
 import 'technical_analysis_screen.dart';
 import '../widgets/format.dart';
@@ -41,24 +43,35 @@ class _SettlementScreenState extends State<SettlementScreen> {
     return v;
   }
 
-  Map<String, int> _adjustedNets(Map<String, int> raw) =>
-      adjustSessionNets(raw, scale: _scale, capAbs: _capAbs);
+  Map<String, double> _adjustedNets(Map<String, int> raw) =>
+      adjustSessionNetsDecimal(raw, scale: _scale, capAbs: _capAbs);
 
-  List<Transfer> _transfers(dynamic game, Map<String, int> nets) {
+  List<DecimalTransfer> _transfers(dynamic game, Map<String, double> nets) {
     if (_originalMode) {
       // 原貌跟流水；調整倍率／上限只作用於精簡確認路徑嘅 nets 顯示時，
       // 原貌仍按未調整流水對數（AC：加總＝各人場淨額）。
       try {
-        return game.session.originalSettlement();
+        return [
+          for (final t in game.session.originalSettlement() as List<Transfer>)
+            DecimalTransfer(
+              fromId: t.fromId,
+              toId: t.toId,
+              amount: t.amount.toDouble(),
+            ),
+        ];
       } on StateError {
-        return settle(nets);
+        return settleDecimal(nets);
       }
     }
-    return settle(nets);
+    return settleDecimal(nets);
   }
 
-  String _text(dynamic game, Map<String, int> nets, List<Transfer> transfers) =>
-      formatSettlementText(
+  String _text(
+    dynamic game,
+    Map<String, double> nets,
+    List<DecimalTransfer> transfers,
+  ) =>
+      formatDecimalSettlementText(
         title: '今晚找數（${game.session.title}）',
         players: game.session.participants,
         transfers: transfers,
@@ -69,22 +82,34 @@ class _SettlementScreenState extends State<SettlementScreen> {
     final game = GameScope.of(context);
     final pendingPool = game.locked ? 0 : game.session.jackpotPool;
     final rawNets = game.session.netsForSettlement();
-    final nets = _adjustedNets(rawNets);
+    final nets = game.locked
+        ? (game.settledDecimalNets ??
+            {for (final e in rawNets.entries) e.key: e.value.toDouble()})
+        : _adjustedNets(rawNets);
     final transfers = _transfers(game, nets);
     // 原貌對數用未調整淨額核對
     // 原貌 transfers 由流水得出，對應 rawNets；精簡對應 nets（可含調整）
     final standings = game.standings.values.toList()
-      ..sort((a, b) =>
-          (nets[b.player.id] ?? b.net).compareTo(nets[a.player.id] ?? a.net));
+      ..sort((a, b) => (nets[b.player.id] ?? b.net.toDouble())
+          .compareTo(nets[a.player.id] ?? a.net.toDouble()));
     final text = _text(game, nets, transfers);
-    final adjusted = !_mapsEqual(rawNets, nets);
+    final adjusted = !game.locked && !_mapsEqual(rawNets, nets);
 
     String name(String id) => game.session.playerById(id).name;
     final seated = game.players.map((p) => p.id).toSet();
+    final standingIds = {for (final s in standings) s.player.id};
+    final unusedBench = [
+      for (final p in game.offTablePlayers)
+        if (!standingIds.contains(p.id)) p,
+    ];
     String? role(String id) {
       if (!seated.contains(id)) {
-        final out = game.swaps.lastWhere((w) => w.outgoing.id == id);
-        return '第${out.afterHand}鋪後離場';
+        final out = game.swaps
+            .where(
+              (w) => w.outgoing.id == id && !game.session.isPartOfExchange(w),
+            )
+            .lastOrNull;
+        return out == null ? '已離場' : '第${out.afterHand}鋪後離場';
       }
       final into = game.session.swapInto(id);
       return into == null
@@ -111,9 +136,44 @@ class _SettlementScreenState extends State<SettlementScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+      body: ClipRect(
+        child: DesktopCenteredBody(
+          maxWidth: 880,
+          child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 96),
         children: [
+          // 茶樓帳單抬頭：左標題、右斜蓋紅印「已結算」
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        game.session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.plaqueTitle(fontSize: 18),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        game.session.isSettled ? '茶樓結算帳單' : '待結算帳單預覽',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (game.session.isSettled)
+                  const SettledDiagonalStamp(label: '已結算'),
+              ],
+            ),
+          ),
+          const Divider(height: 16),
           if (!game.locked) ...[
             ExpansionTile(
               key: const Key('settle-adjust'),
@@ -140,7 +200,7 @@ class _SettlementScreenState extends State<SettlementScreen> {
                 const Padding(
                   padding: EdgeInsets.fromLTRB(8, 0, 8, 8),
                   child: Text(
-                    '可將成場淨額按倍率縮小，或設上限（等比縮放）。確認找數後寫入對帳。',
+                    '可將成場淨額按倍率縮小，或設上限（等比縮放，保留小數零誤差）。確認找數後寫入對帳。',
                     style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
                   ),
                 ),
@@ -217,7 +277,10 @@ class _SettlementScreenState extends State<SettlementScreen> {
                     '糊 ${s.hu}  ·  銃 ${s.chong}  ·  摸 ${s.zimo}',
                   if (role(s.player.id) != null) role(s.player.id)!,
                   if (adjusted &&
-                      (rawNets[s.player.id] ?? 0) != (nets[s.player.id] ?? 0))
+                      ((rawNets[s.player.id] ?? 0).toDouble() -
+                              (nets[s.player.id] ?? 0.0))
+                          .abs() >
+                          1e-6)
                     '原本 ${signedMoney(rawNets[s.player.id] ?? 0)}',
                 ].join('\n'),
               ),
@@ -228,6 +291,25 @@ class _SettlementScreenState extends State<SettlementScreen> {
                   color: (nets[s.player.id] ?? 0) >= 0
                       ? const Color(0xFF1B7A4A)
                       : const Color(0xFFB42318),
+                ),
+              ),
+            ),
+          for (final p in unusedBench)
+            ListTile(
+              key: Key('settle-unused-bench-${p.id}'),
+              contentPadding: EdgeInsets.zero,
+              leading: PlayerAvatar(
+                name: p.name,
+                bytes: game.avatars[p.id],
+                size: 36,
+              ),
+              title: Text(p.name),
+              subtitle: const Text('未上場（候補）'),
+              trailing: const Text(
+                '\$0',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF6B5B4B),
                 ),
               ),
             ),
@@ -257,7 +339,7 @@ class _SettlementScreenState extends State<SettlementScreen> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.south_east),
                 title: Text('${name(t.fromId)} → ${name(t.toId)}'),
-                trailing: Text('\$${t.amount}'),
+                trailing: Text('\$${formatDecimalAmount(t.amount)}'),
               ),
           if (_originalMode) ...[
             const SizedBox(height: 8),
@@ -268,36 +350,9 @@ class _SettlementScreenState extends State<SettlementScreen> {
             ),
           ],
           const SizedBox(height: 16),
-          if (!game.locked)
-            BusyButton(
-              key: const Key('confirm-settle'),
-              onPressed: () async {
-                final ok = await confirmSettle(context, adjusted: adjusted);
-                if (!ok || !context.mounted) return;
-                try {
-                  await game.markSettled(scale: _scale, capAbs: _capAbs);
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('找數失敗：$e')),
-                    );
-                  }
-                  return;
-                }
-                if (context.mounted) SyncScope.read(context)?.kick().ignore();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(adjusted ? '已按調整金額鎖定並寫入對帳' : '已鎖定並寫入對帳'),
-                    ),
-                  );
-                }
-              },
-              label: Text(adjusted ? '確認調整並找數寫入對帳' : '確認找數並寫入對帳'),
-            )
-          else if (!game.session.isSettled) ...[
+          if (game.locked && !game.session.isSettled) ...[
             const Text('進行中（只供預覽，由枱主確認找數）'),
-          ] else ...[
+          ] else if (game.locked && game.session.isSettled) ...[
             const Text('已找數'),
             if (game.api != null &&
                 game.api!.hasServer &&
@@ -315,32 +370,93 @@ class _SettlementScreenState extends State<SettlementScreen> {
               ),
             ],
           ],
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: text));
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已複製找數，可貼去 WhatsApp')),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('複製找數'),
-          ),
           const SizedBox(height: 16),
           SelectableText(text),
           const SizedBox(height: 16),
           const LegalNoticeBanner(compact: true),
+          const SizedBox(height: 12),
+          const SeawaterCliffBorder(),
         ],
+      ),
+      ),
+      ),
+      bottomNavigationBar: Material(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        elevation: 4,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!game.locked) ...[
+                  BusyButton(
+                    key: const Key('confirm-settle'),
+                    onPressed: () async {
+                      final ok = await confirmSettle(context, adjusted: adjusted);
+                      if (!ok || !context.mounted) return;
+                      try {
+                        await game.markSettled(scale: _scale, capAbs: _capAbs);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('找數失敗：$e')),
+                          );
+                        }
+                        return;
+                      }
+                      if (mounted) {
+                        setState(() {
+                          _scale = 1;
+                          _useCap = false;
+                        });
+                      }
+                      if (context.mounted) SyncScope.read(context)?.kick().ignore();
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              adjusted
+                                  ? '搞掂！啱啱幫你按調整金額存好並寫入對帳'
+                                  : '搞掂！啱啱幫你存好並寫入對帳',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    label: Text(adjusted ? '就咁按調整找數' : '就咁找數（寫入對帳）'),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                FilledButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: text));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('搞掂，已複製找數，直接貼去 WhatsApp 就得！'),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy),
+                  label: const Text('複製找數'),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  bool _mapsEqual(Map<String, int> a, Map<String, int> b) {
+  bool _mapsEqual(Map<String, int> a, Map<String, double> b) {
     if (a.length != b.length) return false;
     for (final e in a.entries) {
-      if (b[e.key] != e.value) return false;
+      final bv = b[e.key];
+      if (bv == null || (bv - e.value.toDouble()).abs() > 1e-6) return false;
     }
     return true;
   }

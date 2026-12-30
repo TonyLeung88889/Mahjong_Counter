@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 
@@ -7,11 +8,16 @@ import 'package:scoring/scoring.dart';
 import '../data/game_repository.dart';
 import '../poker/poker_state.dart';
 import '../net/api_client.dart';
+import '../roster/candidates.dart';
 
 class GameController extends ChangeNotifier {
   GameController(this.session, GameRepository this._repo, {this.api})
       : readOnly = false {
     loadAvatars();
+    unawaited(_loadSettledDecimalNets());
+    if (!session.rules.isPoker) {
+      unawaited(_loadSavedTableBench());
+    }
     if (session.rules.mode == GameMode.paoma) {
       unawaited(_loadSavedPaomaRotation());
     }
@@ -47,13 +53,20 @@ class GameController extends ChangeNotifier {
   /// 本機「自己」座位玩家 id（聯機／無籌碼 action 用）。
   String? mePlayerId;
 
+  /// 已連結雲端帳號嘅本機玩家 id（無籌碼德州：枱主可代操作未連結嘅本機座位，
+  /// 但仍唔可以代操作已連結其他帳號嘅座位）。
+  Set<String> _linkedPlayerIds = {};
+
   int _pokerSeq = 0;
+  Future<void> _pokerPostQueue = Future.value();
   final _uuid = const Uuid();
 
   Future<void> loadAvatars() async {
     final repo = _repo;
     if (repo == null) return;
     avatars = await repo.avatarsFor(session.participants.map((p) => p.id));
+    final links = await repo.accountLinks();
+    _linkedPlayerIds = links.keys.toSet();
     mePlayerId ??= await repo.mePlayerId();
     notifyListeners();
   }
@@ -66,6 +79,19 @@ class GameController extends ChangeNotifier {
     return players[p.actingIndex].name;
   }
 
+  /// 枱主而家係咪代操作緊未連結雲端帳號嘅本機座位。
+  bool get pokerIsHostActingForLocalSeat {
+    final p = _poker;
+    if (readOnly || p == null || !p.handInProgress || p.showdownReady) {
+      return false;
+    }
+    if (p.actingIndex < 0 || p.actingIndex >= players.length) return false;
+    final actingId = players[p.actingIndex].id;
+    return mePlayerId != null &&
+        actingId != mePlayerId &&
+        !_linkedPlayerIds.contains(actingId);
+  }
+
   bool get pokerIsMyTurn {
     final p = _poker;
     if (p == null || !p.handInProgress || p.showdownReady) return false;
@@ -74,14 +100,14 @@ class GameController extends ChangeNotifier {
     final me = mePlayerId;
     // 有籌碼：唔用 live action（枱主最終籌碼找數）
     if (rules.poker.track == PokerMode.chips) return false;
-    // 聯機（有 api）：只准自己座位，唔可以代操作
-    if (api != null) {
+    // 唯讀參與者：只准自己座位，唔可以代操作
+    if (readOnly) {
       return me != null && actingId == me;
     }
-    if (me != null) return actingId == me;
-    // 本機單機（有 repo、冇標 me）：枱主代撳
-    if (!readOnly) return true;
-    return false;
+    // 枱主：自己座位、冇標 me、或者對方屬未連結雲端帳號嘅本機座位都可直接操作；
+    // 已連結其他帳號嘅座位就等對方操作，唔可以代操作。
+    if (me == null || actingId == me) return true;
+    return !_linkedPlayerIds.contains(actingId);
   }
 
   /// Call 尚欠籌碼；0 → 可 Check。（用呢一街 betThisStreet，唔好用總貢獻）
@@ -129,19 +155,18 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// AC-PK-10/13：聯機唔可以代操作（有／無籌碼）。
-  /// 純本機有籌碼／未標 me：先准枱主代撳。
+  /// AC-PK-10/13：聯機唔可以代操作已連結帳號嘅他人座位；
+  /// 枱主可操作自己座位、或未連結雲端帳號嘅本機座位。
   bool _pokerMayAct(String playerId, {bool hostOnly = false}) {
     if (session.isSettled || !rules.isPoker) return false;
     if (hostOnly) return !readOnly;
     // 有籌碼：唔用 live action
     if (rules.poker.track == PokerMode.chips) return false;
-    // 聯機：只准自己座位（server 亦用 account 對位拒代操作）
-    if (api != null) {
+    if (readOnly) {
       return mePlayerId != null && playerId == mePlayerId;
     }
-    if (mePlayerId != null) return playerId == mePlayerId;
-    return !readOnly;
+    if (mePlayerId == null || playerId == mePlayerId) return true;
+    return !_linkedPlayerIds.contains(playerId);
   }
 
   Future<void> _audit(String action, {Object? before, Object? after}) async {
@@ -208,12 +233,12 @@ class GameController extends ChangeNotifier {
         action: action,
       );
     }
-    // 即刻背景推；唔 await，畫面唔等 server
+    // 按順序背景推（避免 fold 與自動 end_hand 喺網絡亂序導致 NOT_YOUR_ACTION）；唔擋 UI
     final a = api;
     if (a != null) {
       final sid = session.id;
       final snap = Map<String, dynamic>.from(action);
-      () async {
+      _pokerPostQueue = _pokerPostQueue.then((_) async {
         try {
           final res = await a.postPokerAction(sid, snap);
           final serverSeq = (res['seq'] as num?)?.toInt();
@@ -239,16 +264,22 @@ class GameController extends ChangeNotifier {
               msg.contains('403') ||
               msg.contains('唔可以代操作');
           if (rejected) {
+            if (repo != null) await repo.clearPokerAction(sid, clientId);
+            // 若一手已經結束，唔好將已清零嘅 end_hand 狀態撤回返進行中
+            if (snap['type'] != 'end_hand' &&
+                _poker != null &&
+                !_poker!.handInProgress) {
+              return;
+            }
             final code = apiCode == 'MIN_RAISE' || msg.contains('MIN_RAISE')
                 ? 'MIN_RAISE'
                 : (apiCode == 'NOT_HOST' || msg.contains('NOT_HOST')
                     ? 'NOT_HOST'
                     : 'NOT_YOUR_ACTION');
             await _rollbackLastPokerOptimistic(code);
-            if (repo != null) await repo.clearPokerAction(sid, clientId);
           }
         }
-      }();
+      });
     }
   }
 
@@ -317,6 +348,116 @@ class GameController extends ChangeNotifier {
     return [for (final p in source) if (!seatedIds.contains(p.id)) p];
   }
 
+  /// 場邊／離場玩家完整清單（唔喺場上 4 位，包含輪換候補、一般候補與已離場參與者，按 id 去重）。
+  List<Player> get offTablePlayers {
+    final seatedIds = {for (final p in players) p.id};
+    final seen = <String>{};
+    final out = <Player>[];
+    void addAll(Iterable<Player> src) {
+      for (final p in src) {
+        if (seatedIds.contains(p.id)) continue;
+        if (seen.add(p.id)) out.add(p);
+      }
+    }
+    if (_paomaRotation != null) addAll(_paomaRotation!.waitingQueue);
+    addAll(benchPlayers);
+    addAll(session.departed);
+    return out;
+  }
+
+  Future<void> _loadSavedTableBench() async {
+    final r = _repo;
+    if (r == null) return;
+    final raw = await r.loadTableBench(session.id);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+      final loaded = [
+        for (final m in list)
+          if (m['id'] is String && m['name'] is String)
+            Player(id: m['id'] as String, name: m['name'] as String),
+      ];
+      final seen = {for (final p in benchPlayers) p.id};
+      var changed = false;
+      for (final p in loaded) {
+        if (seen.add(p.id)) {
+          benchPlayers.add(p);
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveTableBench() async {
+    final r = _repo;
+    if (r == null) return;
+    final encoded = jsonEncode([
+      for (final p in benchPlayers) {'id': p.id, 'name': p.name},
+    ]);
+    await _persist(() => r.saveTableBench(session.id, encoded));
+  }
+
+  /// 加入場邊候補玩家（同時支援香港麻雀清章同跑馬仔，並持久化保存）。
+  Future<bool> addBenchPlayer(Player player) async {
+    if (locked || rules.isPoker) return false;
+    final cleanName = player.name.trim();
+    if (cleanName.isEmpty) return false;
+    final clean = Player(id: player.id, name: cleanName);
+    final seatedIds = {for (final p in players) p.id};
+    if (seatedIds.contains(clean.id) ||
+        players.any((p) => p.name.trim().toLowerCase() == cleanName.toLowerCase())) {
+      error = '${clean.name} 已經喺枱上';
+      notifyListeners();
+      return false;
+    }
+    if (offTablePlayers.any((p) =>
+        p.id == clean.id ||
+        p.name.trim().toLowerCase() == cleanName.toLowerCase())) {
+      error = '${clean.name} 已經喺場邊名單入面';
+      notifyListeners();
+      return false;
+    }
+    if (rules.mode == GameMode.paoma && _paomaRotation != null) {
+      await addPaomaBenchPlayer(clean);
+      return true;
+    }
+    benchPlayers = [...benchPlayers, clean];
+    error = null;
+    notifyListeners();
+    await _persist(() async {
+      await repo.upsertPlayer(clean);
+      final gid = session.groupId;
+      if (gid != null &&
+          gid.isNotEmpty &&
+          !isAutoPlaceholderPlayerName(clean.name)) {
+        await repo.addMember(gid, clean.id);
+      }
+      await repo.saveTableBench(
+        session.id,
+        jsonEncode([
+          for (final p in benchPlayers) {'id': p.id, 'name': p.name},
+        ]),
+      );
+    });
+    await loadAvatars();
+    return true;
+  }
+
+  /// 由場邊移除尚未落場嘅候補玩家（已打過嘅離場玩家會保留以顯示正負數）。
+  Future<void> removeBenchPlayer(String playerId) async {
+    if (locked || rules.isPoker) return;
+    if (_paomaRotation != null) {
+      await removePaomaBenchPlayer(playerId);
+    }
+    final before = benchPlayers.length;
+    benchPlayers = [for (final p in benchPlayers) if (p.id != playerId) p];
+    if (benchPlayers.length != before) {
+      notifyListeners();
+      await _saveTableBench();
+    }
+  }
+
   Future<void> _loadSavedPaomaRotation() async {
     final r = _repo;
     if (r == null || rules.mode != GameMode.paoma) return;
@@ -368,10 +509,52 @@ class GameController extends ChangeNotifier {
     await _persist(() => r.savePaomaRotation(session.id, st.encode()));
   }
 
+  /// 開枱時設定初始場邊候補並持久化（清章／跑馬仔通用）。
+  Future<void> setInitialBench(List<Player> bench) async {
+    if (locked || rules.isPoker) return;
+    final seatedIds = {for (final p in players) p.id};
+    final seen = <String>{};
+    final clean = <Player>[];
+    for (final p in bench) {
+      if (seatedIds.contains(p.id)) continue;
+      if (seen.add(p.id)) clean.add(p);
+    }
+    benchPlayers = clean;
+    if (clean.isEmpty) return;
+    notifyListeners();
+    await _persist(() async {
+      final gid = session.groupId;
+      for (final p in clean) {
+        await repo.upsertPlayer(p);
+        if (gid != null &&
+            gid.isNotEmpty &&
+            !isAutoPlaceholderPlayerName(p.name)) {
+          await repo.addMember(gid, p.id);
+        }
+      }
+      await repo.saveTableBench(
+        session.id,
+        jsonEncode([
+          for (final p in benchPlayers) {'id': p.id, 'name': p.name},
+        ]),
+      );
+    });
+    await loadAvatars();
+  }
+
   Future<void> setPaomaRotationEnabled(bool enabled) async {
     if (locked || rules.mode != GameMode.paoma) return;
     await ensurePaomaRotation();
-    _paomaRotation = _paomaRotation!.copyWith(enabled: enabled);
+    var next = _paomaRotation!.copyWith(enabled: enabled);
+    if (enabled && benchPlayers.isNotEmpty) {
+      final seatedIds = {for (final p in players) p.id};
+      for (final p in benchPlayers) {
+        if (!seatedIds.contains(p.id)) {
+          next = next.addBenchPlayer(p);
+        }
+      }
+    }
+    _paomaRotation = next;
     notifyListeners();
     await _savePaomaRotation();
   }
@@ -398,6 +581,12 @@ class GameController extends ChangeNotifier {
     notifyListeners();
     await _persist(() async {
       await repo.upsertPlayer(player);
+      final gid = session.groupId;
+      if (gid != null &&
+          gid.isNotEmpty &&
+          !isAutoPlaceholderPlayerName(player.name)) {
+        await repo.addMember(gid, player.id);
+      }
       await repo.savePaomaRotation(session.id, _paomaRotation!.encode());
     });
   }
@@ -516,7 +705,8 @@ class GameController extends ChangeNotifier {
         s,
         currentSeats: players,
       );
-    } else if (benchPlayers.isNotEmpty) {
+    }
+    if (benchPlayers.isNotEmpty || benchPlayers.any((b) => b.id == s.incoming.id)) {
       benchPlayers = [
         for (final b in benchPlayers)
           if (b.id != s.incoming.id) b,
@@ -531,8 +721,41 @@ class GameController extends ChangeNotifier {
       if (_paomaRotation != null) {
         await repo.savePaomaRotation(session.id, _paomaRotation!.encode());
       }
+      if (benchPlayers.isNotEmpty) {
+        await repo.saveTableBench(
+          session.id,
+          jsonEncode([
+            for (final p in benchPlayers) {'id': p.id, 'name': p.name},
+          ]),
+        );
+      }
     });
     await loadAvatars();
+    return true;
+  }
+
+  /// 場上兩位玩家互換座位（[seatA] ↔ [seatB]）。
+  Future<bool> exchangeSeats(int seatA, int seatB) async {
+    if (locked) {
+      error = '呢場已找數，唔可以再換位';
+      notifyListeners();
+      return false;
+    }
+    final List<SeatSwap> pair;
+    try {
+      pair = session.exchangeSeats(seatA: seatA, seatB: seatB);
+    } on ScoreException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return false;
+    }
+    error = null;
+    notifyListeners();
+    await _persist(() async {
+      for (final s in pair) {
+        await repo.insertSwap(session.id, s);
+      }
+    });
     return true;
   }
 
@@ -565,7 +788,9 @@ class GameController extends ChangeNotifier {
   String? get undoLabel {
     final last = session.lastEvent;
     return switch (last) {
-      SeatSwap s => '換人（${s.outgoing.name} → ${s.incoming.name}）',
+      SeatSwap s => session.pairedExchangeOf(s) != null
+          ? '換位（${s.outgoing.name} ↔ ${s.incoming.name}）'
+          : '換人（${s.outgoing.name} → ${s.incoming.name}）',
       ExtraPayment e =>
         '${session.playerById(e.actorId).name} ${extraKindLabel(e.kind)}',
       HandResult h => '第 ${h.index} 鋪',
@@ -580,8 +805,9 @@ class GameController extends ChangeNotifier {
     final last = session.lastEvent;
     final Future<void> Function() write;
     if (last is SeatSwap) {
+      final paired = session.pairedExchangeOf(last);
       session.undoSwap();
-      if (_paomaRotation != null) {
+      if (paired == null && _paomaRotation != null) {
         _paomaRotation = _paomaRotation!.syncAfterManualSwap(
           SeatSwap(
             afterHand: last.afterHand,
@@ -595,7 +821,10 @@ class GameController extends ChangeNotifier {
       }
       write = () async {
         await repo.deleteLastSwap(session.id);
-        if (_paomaRotation != null) {
+        if (paired != null) {
+          await repo.deleteLastSwap(session.id);
+        }
+        if (paired == null && _paomaRotation != null) {
           await repo.savePaomaRotation(session.id, _paomaRotation!.encode());
         }
       };
@@ -613,8 +842,16 @@ class GameController extends ChangeNotifier {
     await _persist(write);
   }
 
-  Future<void> recordDraw() =>
-      record(const HandDraft(type: HandType.draw, winnerIds: []));
+  /// 圈風／莊家／連莊進度（純由 hands 確定性重播，Undo 同修改鋪數自動精準還原）。
+  DealerProgress get dealerProgress => computeDealerProgress(session);
+
+  Future<void> recordDraw({bool dealerTenpai = false}) => record(
+        HandDraft(
+          type: HandType.draw,
+          winnerIds: const [],
+          note: dealerTenpai ? kDealerTenpaiMarker : null,
+        ),
+      );
 
   /// 改牌局名（枱主可用；只改標題唔影響分數／規則）。
   Future<bool> renameTitle(String title) async {
@@ -626,6 +863,18 @@ class GameController extends ChangeNotifier {
     notifyListeners();
     await _persist(() => repo.renameSession(session.id, trimmed));
     return true;
+  }
+
+  /// 改單局日期（方便通宵局歸入另一日全日局；唔改分數、鋪數或對帳金額）。
+  Future<void> updateDate(DateTime date) async {
+    if (readOnly) return;
+    session.startedAt = date;
+    if (session.settledAt != null) {
+      session.settledAt = date;
+    }
+    error = null;
+    notifyListeners();
+    await _persist(() => repo.updateSessionDate(session.id, date));
   }
 
   List<Transfer> settlement() => session.settlement();
@@ -652,6 +901,40 @@ class GameController extends ChangeNotifier {
     await _persist(() => repo.insertExtra(session.id, e));
   }
 
+  /// 結算時若套用倍率／上限調整，保存精確小數淨額（避免確認後重覆除數或四捨五入誤差）。
+  Map<String, double>? settledDecimalNets;
+
+  /// 顯示用淨額：若已按倍率／上限鎖定結算並保存精確小數，優先回傳小數淨額（例如 ÷5 嘅 +1.6／-1.6），
+  /// 避免牌枱、流水同統計頁四捨五入成整數。
+  double displayNetOf(String playerId) {
+    if (locked &&
+        settledDecimalNets != null &&
+        settledDecimalNets!.containsKey(playerId)) {
+      return settledDecimalNets![playerId]!;
+    }
+    return (standings[playerId]?.net ?? 0).toDouble();
+  }
+
+  static String settledDecimalKey(String sessionId) =>
+      'settlement_decimal:$sessionId';
+
+  Future<void> _loadSettledDecimalNets() async {
+    final r = _repo;
+    if (r == null) return;
+    final raw = await r.getKv(settledDecimalKey(session.id));
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        settledDecimalNets = {
+          for (final e in decoded.entries)
+            if (e.value is num) e.key.toString(): (e.value as num).toDouble(),
+        };
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
   Future<void> markSettled({
     double scale = 1,
     int? capAbs,
@@ -666,6 +949,19 @@ class GameController extends ChangeNotifier {
       error = '獎池未結清，唔可以找數';
       notifyListeners();
       return;
+    }
+    final preRaw = session.netsForSettlement();
+    final isAdjusted = (scale - 1.0).abs() > 1e-9 || capAbs != null;
+    if (isAdjusted) {
+      final decimalNets =
+          adjustSessionNetsDecimal(preRaw, scale: scale, capAbs: capAbs);
+      settledDecimalNets = decimalNets;
+      await _persist(
+        () => repo.setKv(
+          settledDecimalKey(session.id),
+          jsonEncode(decimalNets),
+        ),
+      );
     }
     // 本機先鎖定畫面；磁碟／同步唔擋「已找數」
     await applySettleNetAdjust(scale: scale, capAbs: capAbs);
@@ -720,6 +1016,8 @@ class GameController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final links = await r.accountLinks();
+    _linkedPlayerIds = links.keys.toSet();
     final raw = await r.getKv(pokerStateKey(session.id));
     _poker = LocalPokerState.tryDecode(raw) ??
         LocalPokerState.initial(
@@ -933,13 +1231,14 @@ class GameController extends ChangeNotifier {
     p.toAct.remove(acting);
     flow.fold(acting);
     _syncFlow(flow);
+    error = null;
     notifyListeners(); // 即時 UI
-    await _afterPokerAction(); // 自動派 pot 都喺本機即刻
     await _enqueueAction({
       'type': 'fold',
       'player_id': acting,
       'client_id': _uuid.v4(),
     });
+    await _afterPokerAction(); // 自動派 pot 喺 fold 入隊之後先送 end_hand
     unawaited(_savePoker()); // 背景持久化＋觸發 sync
   }
 
@@ -978,13 +1277,13 @@ class GameController extends ChangeNotifier {
     _syncFlow(flow);
     error = null;
     notifyListeners(); // 即時 UI（Call／Check）
-    await _afterPokerAction();
     await _enqueueAction({
       'type': paid > 0 ? 'call' : 'check',
       'player_id': acting,
       'amount': paid,
       'client_id': _uuid.v4(),
     });
+    await _afterPokerAction();
     unawaited(_savePoker());
   }
 
@@ -1049,7 +1348,6 @@ class GameController extends ChangeNotifier {
     _syncFlow(flow);
     error = null;
     notifyListeners(); // 即時 UI（Raise）
-    await _afterPokerAction();
     await _enqueueAction({
       'type': 'raise_to',
       'player_id': acting,
@@ -1060,6 +1358,7 @@ class GameController extends ChangeNotifier {
       'all_in': allIn || (p.chips[acting] == 0),
       'client_id': _uuid.v4(),
     });
+    await _afterPokerAction();
     unawaited(_savePoker());
   }
 
@@ -1654,6 +1953,7 @@ class GameController extends ChangeNotifier {
     p.toAct
       ..clear()
       ..addAll(_pokerCanActIds());
+    error = null;
     notifyListeners();
     await _savePoker();
     await _enqueueAction({

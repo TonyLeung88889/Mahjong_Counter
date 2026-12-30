@@ -20,6 +20,7 @@ import 'friends_screen.dart';
 import 'linked_accounts_card.dart';
 import 'login_screen.dart';
 import '../push/push_scope.dart';
+import '../tutorial/tutorial_content.dart';
 import 'paywall_screen.dart';
 import 'web_gate.dart';
 import '../widgets/busy_button.dart';
@@ -298,6 +299,14 @@ class _AccountScreenState extends State<AccountScreen> {
               label: const Text('刪除帳號'),
             ),
           ],
+          const SizedBox(height: 16),
+          const Center(
+            child: Text(
+              '版本 $appVersionLabel',
+              key: Key('account-app-version'),
+              style: TextStyle(fontSize: 12, color: Color(0x881C140E)),
+            ),
+          ),
         ],
       ),
     );

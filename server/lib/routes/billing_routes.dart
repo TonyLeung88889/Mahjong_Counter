@@ -3,7 +3,7 @@ part of '../api.dart';
 /// 訂閱驗證同商店通知。商店 API 係唯一真相：App 同 webhook 只係「提示去查」。
 extension BillingRoutes on Api {
   bool isPremium(String userId) {
-    if (!requirePremium) return true;
+    if (!isPremiumRequired) return true;
     if (premiumTestUsers.isNotEmpty) {
       final rows =
           db.select('SELECT username FROM users WHERE id = ?', [userId]);
@@ -34,8 +34,8 @@ extension BillingRoutes on Api {
     final e = entitlements.active(uid);
     return {
       'premium': isPremium(uid),
-      // false = 伺服器 REQUIRE_PREMIUM=false：全部人免費開放
-      'required': requirePremium,
+      // false = 伺服器關咗 Premium 要求（REQUIRE_PREMIUM=false 或管理後台關閉）：全部人免費開放
+      'required': isPremiumRequired,
       'productId': premiumProductId,
       'accountToken': entitlements.ensureAccountToken(uid),
       if (e != null) 'entitlement': e.toJson(),

@@ -6,8 +6,10 @@ import '../main.dart';
 import '../state/game_controller.dart';
 import '../roster/seats.dart';
 import '../theme.dart';
+import '../widgets/format.dart';
 import '../widgets/avatar.dart';
 import '../widgets/ledger_format.dart';
+import '../widgets/ui.dart';
 import 'game_stats_screen.dart';
 import 'record_hand_sheet.dart';
 
@@ -42,9 +44,16 @@ class HandLedgerScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final game = GameScope.of(context);
     final session = game.session;
-    final participants = game.participants;
+    final baseIds = {for (final p in game.participants) p.id};
+    final benchOnly = [
+      for (final p in game.benchPlayers)
+        if (baseIds.add(p.id)) p,
+    ];
+    final benchIds = {for (final p in benchOnly) p.id};
+    final participants = [...game.participants, ...benchOnly];
     final standings = game.standings;
     final events = game.timeline();
+    final dealerProgress = computeDealerProgress(session);
     String name(String id) => session.playerById(id).name;
     final seated = game.players.map((p) => p.id).toSet();
 
@@ -55,7 +64,13 @@ class HandLedgerScreen extends StatelessWidget {
         actions: [
           IconButton(
             tooltip: '統計',
-            onPressed: () => openGameStats(context, session),
+            onPressed: () => openGameStats(
+              context,
+              session,
+              mePlayerId: game.mePlayerId,
+              settledDecimalNets: game.locked ? game.settledDecimalNets : null,
+              benchPlayers: game.benchPlayers,
+            ),
             icon: const Icon(Icons.bar_chart),
           ),
           if (!game.locked)
@@ -73,9 +88,13 @@ class HandLedgerScreen extends StatelessWidget {
             participants: participants,
             standings: standings,
             seated: seated,
+            benchIds: benchIds,
             game: game,
           ),
-          _ColumnHeader(participants: participants),
+          _ColumnHeader(
+            participants: participants,
+            mePlayerId: game.mePlayerId,
+          ),
           const Divider(height: 1),
           Expanded(
             child: events.isEmpty
@@ -87,7 +106,8 @@ class HandLedgerScreen extends StatelessWidget {
                     itemBuilder: (context, i) {
                       final ev = events[i];
                       return switch (ev) {
-                        SwapEvent(:final swap) => _SwapRow(swap: swap),
+                        SwapEvent(:final swap, :final paired) =>
+                          _SwapRow(swap: swap, paired: paired),
                         HandEvent(:final hand, :final runningTotals) =>
                           _AmountRow(
                             badge: '${hand.index}',
@@ -96,7 +116,15 @@ class HandLedgerScreen extends StatelessWidget {
                               if (jackpotLedgerLine(hand) != null)
                                 jackpotLedgerLine(hand)!,
                             ].join(' · '),
-                            tag: handScoreLabel(hand, game.rules),
+                            tag: [
+                              if (!game.rules.isPoker &&
+                                  dealerProgress.handSnapshots[hand.index] !=
+                                      null)
+                                dealerProgress
+                                    .handSnapshots[hand.index]!.shortLabel,
+                              if (handScoreLabel(hand, game.rules) != null)
+                                handScoreLabel(hand, game.rules)!,
+                            ].join(' · '),
                             participants: participants,
                             amountOf: hand.amountOf,
                             totals: runningTotals,
@@ -111,17 +139,45 @@ class HandLedgerScreen extends StatelessWidget {
                             ),
                           ),
                         ExtraEvent(:final extra, :final runningTotals) =>
-                          _AmountRow(
-                            badge: extraKindLabel(extra.kind).substring(0, 1),
-                            extra: true,
-                            title: extraLine(extra, name),
-                            tag: '第${extra.afterHand + 1}鋪',
-                            participants: participants,
-                            amountOf: extra.amountOf,
-                            totals: runningTotals,
-                            present: (id) =>
-                                extra.deltas.any((d) => d.playerId == id),
-                          ),
+                          () {
+                            final decNets =
+                                extra.kind == ExtraKind.settleAdjust &&
+                                        game.locked
+                                    ? game.settledDecimalNets
+                                    : null;
+                            final Map<String, num> displayTotals = decNets == null
+                                ? runningTotals
+                                : {
+                                    for (final id in {
+                                      ...runningTotals.keys,
+                                      ...decNets.keys,
+                                    })
+                                      id: decNets[id] ??
+                                          (runningTotals[id] ?? 0).toDouble(),
+                                  };
+                            num amountOf(String id) {
+                              if (decNets == null || !decNets.containsKey(id)) {
+                                return extra.amountOf(id);
+                              }
+                              final pre =
+                                  (runningTotals[id] ?? 0) - extra.amountOf(id);
+                              return decNets[id]! - pre;
+                            }
+
+                            return _AmountRow(
+                              badge: extraKindLabel(extra.kind).substring(0, 1),
+                              extra: true,
+                              title: extraLine(extra, name),
+                              tag: '第${extra.afterHand + 1}鋪',
+                              participants: participants,
+                              amountOf: amountOf,
+                              totals: displayTotals,
+                              present: (id) =>
+                                  extra.deltas.any((d) => d.playerId == id) ||
+                                  (decNets != null &&
+                                      (amountOf(id).abs() > 1e-6)),
+                            );
+                          }(), 
                       };
                     },
                   ),
@@ -245,15 +301,26 @@ class HandLedgerScreen extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         flex: 3,
-                        child: Text(
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          [
-                            name(d.playerId),
-                            if (d.hu > 0) '糊',
-                            if (d.zimo > 0) '摸',
-                            if (d.chong > 0) '銃',
-                          ].join(' '),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                [
+                                  name(d.playerId),
+                                  if (d.hu > 0) '糊',
+                                  if (d.zimo > 0) '摸',
+                                  if (d.chong > 0) '銃',
+                                ].join(' '),
+                              ),
+                            ),
+                            if (game.mePlayerId != null &&
+                                d.playerId == game.mePlayerId) ...[
+                              const SizedBox(width: 4),
+                              const SelfBadge(compact: true),
+                            ],
+                          ],
                         ),
                       ),
                       Expanded(
@@ -281,98 +348,147 @@ class _SummaryHeader extends StatelessWidget {
     required this.participants,
     required this.standings,
     required this.seated,
+    this.benchIds = const {},
     required this.game,
   });
   final List<Player> participants;
   final Map<String, PlayerStanding> standings;
   final Set<String> seated;
+  final Set<String> benchIds;
   final GameController game;
 
   @override
   Widget build(BuildContext context) {
-    // 高度跟內容（大字都唔會爆），橫向捲
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      scrollDirection: Axis.horizontal,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < participants.length; i++) ...[
-              if (i > 0) const SizedBox(width: 8),
-              _card(participants[i]),
-            ],
-          ],
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 4 人或以下且螢幕夠闊時平均分配寬度，避免第 4 家右邊被截走；5 人或以上維持橫向捲動。
+        if (participants.isNotEmpty &&
+            participants.length <= 4 &&
+            constraints.maxWidth >= 260) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < participants.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(child: _card(participants[i], compact: true)),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          scrollDirection: Axis.horizontal,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < participants.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  _card(participants[i]),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _card(Player p) {
+  Widget _card(Player p, {bool compact = false}) {
     final s = standings[p.id] ?? PlayerStanding(player: p);
     final away = !seated.contains(p.id);
-    return Container(
-      width: 104,
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: away ? const Color(0xFFEDE4D6) : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.5)),
+    final isSelf = game.mePlayerId != null && p.id == game.mePlayerId;
+    final box = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6 : 8,
+        vertical: compact ? 7 : 8,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              PlayerAvatar(
-                name: p.name,
-                bytes: game.avatars[p.id],
-                size: 26,
+        decoration: BoxDecoration(
+          color: away ? const Color(0xFFEDE4D6) : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelf
+                ? AppColors.felt.withValues(alpha: 0.65)
+                : AppColors.gold.withValues(alpha: 0.5),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                PlayerAvatar(
+                  name: p.name,
+                  bytes: game.avatars[p.id],
+                  size: 24,
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    away
+                        ? p.name
+                        : '${seatWind(game.players.indexWhere((x) => x.id == p.id))} ${p.name}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: _Amount(game.displayNetOf(p.id), size: 18, bold: true, align: TextAlign.left),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '糊${s.hu} 銃${s.chong} 摸${s.zimo}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: Color(0xFF6B5B4B),
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  away
-                      ? p.name
-                      : '${seatWind(game.players.indexWhere((x) => x.id == p.id))} ${p.name}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            if (isSelf || away)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (isSelf) const SelfBadge(compact: true),
+                    if (away)
+                      Text(
+                        benchIds.contains(p.id) ? '候補' : '已離場',
+                        style: const TextStyle(fontSize: 10, color: AppColors.lacquer),
+                      ),
+                  ],
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: _Amount(s.net, size: 18, bold: true, align: TextAlign.left),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '糊${s.hu} 銃${s.chong} 摸${s.zimo}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 11,
-              color: Color(0xFF6B5B4B),
-            ),
-          ),
-          if (away)
-            const Text(
-              '已離場',
-              style: TextStyle(fontSize: 10, color: AppColors.lacquer),
-            ),
-        ],
-      ),
+          ],
+        ),
+      );
+    if (compact) return box;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 116, maxWidth: 184),
+      child: box,
     );
   }
 }
 
 /// 每列對齊嘅參與者名。
 class _ColumnHeader extends StatelessWidget {
-  const _ColumnHeader({required this.participants});
+  const _ColumnHeader({required this.participants, this.mePlayerId});
   final List<Player> participants;
+  final String? mePlayerId;
 
   @override
   Widget build(BuildContext context) {
@@ -384,12 +500,31 @@ class _ColumnHeader extends StatelessWidget {
           const SizedBox(width: 36, child: Text('鋪', style: _hdr)),
           for (final p in participants)
             Expanded(
-              child: Text(
-                p.name,
-                textAlign: TextAlign.right,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _hdr,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        p.name,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: mePlayerId != null && p.id == mePlayerId
+                            ? _hdr.copyWith(color: AppColors.felt)
+                            : _hdr,
+                      ),
+                    ),
+                    if (mePlayerId != null && p.id == mePlayerId) ...[
+                      const SizedBox(height: 2),
+                      const SelfBadge(compact: true),
+                    ],
+                  ],
+                ),
               ),
             ),
         ],
@@ -421,8 +556,8 @@ class _AmountRow extends StatelessWidget {
   final String title;
   final String? tag;
   final List<Player> participants;
-  final int Function(String id) amountOf;
-  final Map<String, int> totals;
+  final num Function(String id) amountOf;
+  final Map<String, num> totals;
   final bool Function(String id) present;
   final VoidCallback? onTap;
   final bool extra;
@@ -495,7 +630,14 @@ class _AmountRow extends StatelessWidget {
                               children: [
                                 _Amount(amountOf(p.id), bold: true, size: 13),
                                 Text(
-                                  '${totals[p.id] ?? 0}',
+                                  () {
+                                    final t = totals[p.id] ?? 0;
+                                    if (t is int ||
+                                        (t - t.roundToDouble()).abs() < 1e-6) {
+                                      return '${t.round()}';
+                                    }
+                                    return signedMoney(t).replaceFirst('\$', '');
+                                  }(),
                                   style: const TextStyle(
                                     fontSize: 11,
                                     color: Color(0xFF7A6A5A),
@@ -520,8 +662,9 @@ class _AmountRow extends StatelessWidget {
 }
 
 class _SwapRow extends StatelessWidget {
-  const _SwapRow({required this.swap});
+  const _SwapRow({required this.swap, this.paired});
   final SeatSwap swap;
+  final SeatSwap? paired;
 
   @override
   Widget build(BuildContext context) {
@@ -534,7 +677,7 @@ class _SwapRow extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              swapLine(swap),
+              swapLine(swap, paired: paired),
               style: const TextStyle(
                 fontWeight: FontWeight.w700,
                 color: AppColors.felt,
@@ -542,7 +685,9 @@ class _SwapRow extends StatelessWidget {
             ),
           ),
           Text(
-            '座位 ${swap.seat + 1}',
+            paired != null
+                ? '${seatWind(swap.seat)}↔${seatWind(paired!.seat)}'
+                : '座位 ${swap.seat + 1}',
             style: const TextStyle(fontSize: 12, color: AppColors.felt),
           ),
         ],
@@ -558,7 +703,7 @@ class _Amount extends StatelessWidget {
     this.size = 14,
     this.align = TextAlign.right,
   });
-  final int n;
+  final num n;
   final bool bold;
   final double size;
   final TextAlign align;
@@ -575,8 +720,15 @@ class _Amount extends StatelessWidget {
         child: _text(),
       );
 
+  String _formatAmount(num v) {
+    if (v is int || (v - v.roundToDouble()).abs() < 1e-6) {
+      return deltaText(v.round());
+    }
+    return signedMoney(v);
+  }
+
   Widget _text() => Text(
-        deltaText(n),
+        _formatAmount(n),
         textAlign: align,
         style: TextStyle(
           fontSize: size,

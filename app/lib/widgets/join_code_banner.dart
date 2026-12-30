@@ -27,6 +27,7 @@ class JoinCodeBanner extends StatefulWidget {
 class _JoinCodeBannerState extends State<JoinCodeBanner> {
   String? _code;
   bool _loading = true;
+  bool _revealed = false;
   bool _regenerating = false;
   bool _revoking = false;
   bool _revoked = false;
@@ -185,10 +186,16 @@ class _JoinCodeBannerState extends State<JoinCodeBanner> {
         setState(() {
           _code = null;
           _revoked = true;
+          _revealed = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('房間碼已撤銷')),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('房間碼已撤銷'),
+              duration: Duration(seconds: 3),
+            ),
+          );
       }
     } on Object {
       if (mounted && _alive) {
@@ -261,6 +268,7 @@ class _JoinCodeBannerState extends State<JoinCodeBanner> {
         ),
       );
     }
+    final maskedCode = '•' * _code!.length;
     return wrapLight(
       Padding(
         key: const Key('join-code-banner'),
@@ -269,30 +277,62 @@ class _JoinCodeBannerState extends State<JoinCodeBanner> {
             : EdgeInsets.zero,
         child: Row(
           children: [
+            Icon(Icons.vpn_key, color: fg, size: 17),
+            const SizedBox(width: 6),
             Expanded(
               child: InkWell(
                 onTap: () async {
                   await Clipboard.setData(ClipboardData(text: _code!));
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已複製房間碼')),
-                    );
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('已複製房間碼'),
+                          duration: Duration(seconds: 3),
+                        ),
+                      );
                   }
                 },
-                child: Row(
-                  children: [
-                    Icon(Icons.vpn_key, color: fg, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '房間碼 $_code（12小時有效，找數後自動失效）',
-                        style: textStyle,
-                      ),
-                    ),
-                    Icon(Icons.copy, color: fg, size: 16),
-                  ],
+                child: Text(
+                  '房間碼 ${_revealed ? _code! : maskedCode}（12小時有效，找數後失效）',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textStyle,
                 ),
               ),
+            ),
+            IconButton(
+              key: const Key('toggle-join-code-visibility'),
+              tooltip: _revealed ? '隱藏房間碼' : '顯示房間碼',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => setState(() => _revealed = !_revealed),
+              icon: Icon(
+                _revealed
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                color: fg,
+                size: 18,
+              ),
+            ),
+            IconButton(
+              key: const Key('copy-join-code'),
+              tooltip: '複製房間碼',
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: _code!));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: Text('已複製房間碼'),
+                        duration: Duration(seconds: 3),
+                      ),
+                    );
+                }
+              },
+              icon: Icon(Icons.copy, color: fg, size: 16),
             ),
             IconButton(
               key: const Key('regenerate-join-code'),

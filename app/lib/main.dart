@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'billing/billing_service.dart';
 import 'billing/entitlement_service.dart';
@@ -96,6 +97,7 @@ class AppRootState extends State<AppRoot> {
   void initState() {
     super.initState();
     StartupErrors.latest.addListener(_onError);
+    unawaited(NewYearSkin.load());
     _init();
   }
 
@@ -215,6 +217,14 @@ class AppRootState extends State<AppRoot> {
     return MaterialApp(
       title: '麻雀發燒友',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'HK'),
+      supportedLocales: const [
+        Locale('zh', 'HK'),
+        Locale('zh', 'TW'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        Locale('en'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: buildTheme(),
       home: error == null
           ? const _Loading()
@@ -309,6 +319,14 @@ class MahjongApp extends StatelessWidget {
     final app = MaterialApp(
       title: '麻雀發燒友',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'HK'),
+      supportedLocales: const [
+        Locale('zh', 'HK'),
+        Locale('zh', 'TW'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        Locale('en'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: buildTheme(),
       scrollBehavior: const _AppScrollBehavior(),
       navigatorKey: navigatorKey,

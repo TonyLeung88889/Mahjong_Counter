@@ -47,6 +47,14 @@ class _TutorialScreenState extends State<TutorialScreen> {
     );
   }
 
+  void _prev() {
+    if (_index <= 0) return;
+    _controller.previousPage(
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   IconData _icon(String key) => switch (key) {
         'waving_hand' => Icons.waving_hand_outlined,
         'home' => Icons.home_outlined,
@@ -172,10 +180,24 @@ class _TutorialScreenState extends State<TutorialScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  FilledButton(
-                    key: const Key('tutorial-next'),
-                    onPressed: _finishing ? null : _next,
-                    child: Text(_last ? '完成' : '下一步'),
+                  Row(
+                    children: [
+                      if (_index > 0) ...[
+                        OutlinedButton(
+                          key: const Key('tutorial-prev'),
+                          onPressed: _finishing ? null : _prev,
+                          child: const Text('上一步'),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Expanded(
+                        child: FilledButton(
+                          key: const Key('tutorial-next'),
+                          onPressed: _finishing ? null : _next,
+                          child: Text(_last ? '完成' : '下一步'),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
                   const Text(

@@ -44,6 +44,8 @@ class FriendProfileScreen extends StatefulWidget {
   State<FriendProfileScreen> createState() => _FriendProfileScreenState();
 }
 
+enum _H2hPeriodMode { all, yearly, monthly }
+
 class _FriendProfileScreenState extends State<FriendProfileScreen> {
   bool _loading = true;
   String? _meId;
@@ -53,6 +55,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   List<SessionRecord> _records = [];
   String? _targetId;
   ModeFilter _mode = ModeFilter.all;
+  _H2hPeriodMode _periodMode = _H2hPeriodMode.all;
+  int? _selectedYear;
+  String? _selectedMonthKey;
   HeadToHead? get _h2h => _meId == null || _targetId == null
       ? null
       : headToHead(_meId!, _targetId!, filterByMode(_records, _mode));
@@ -282,21 +287,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                _h2hCard(),
-                const SizedBox(height: 12),
-                if (_h2h != null)
-                  for (final s in _h2h!.sessions)
-                    _SharedRow(
-                      s,
-                      name: _name,
-                      onTap: s.session.remote
-                          ? null
-                          : () => openLedgerFor(
-                                context,
-                                widget.repo,
-                                s.session.id,
-                              ),
-                    ),
+                ..._h2hSection(),
               ],
             ),
     );
@@ -363,39 +354,52 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                 label: const Text('幫佢換頭像（只存本機）'),
               ),
             ),
-          if (canEditLocal && widget.api.me != null && _friends.isNotEmpty) ...[
+          if (canEditLocal && widget.api.me != null) ...[
             const SizedBox(height: 8),
             _SearchableLinkField(
               key: ValueKey('link-friend-$_localId'),
-              labelText: '連結到好友帳號（同步未註冊前戰績）',
+              labelText: '連結到雲端帳號（同步過往牌局紀錄）',
               currentText: '未連結（純本機玩家）',
               emptyOptionText: '未連結（純本機玩家）',
               selectedValue: null,
               options: [
+                (
+                  value: widget.api.me!.id,
+                  label:
+                      '${widget.api.me!.displayName}（我自己 · @${widget.api.me!.username}）',
+                ),
                 for (final f in _friends)
-                  if (f.accountId != null)
+                  if (f.accountId != null && f.accountId != widget.api.me!.id)
                     (value: f.accountId!, label: f.name),
               ],
               onSelected: (accId) async {
                 if (accId == null || _localId == null) return;
-                String? friendName;
-                for (final f in _friends) {
-                  if (f.accountId == accId) {
-                    friendName = f.name;
-                    break;
+                String? displayName;
+                if (accId == widget.api.me!.id) {
+                  displayName = widget.api.me!.displayName;
+                } else {
+                  for (final f in _friends) {
+                    if (f.accountId == accId) {
+                      displayName = f.name;
+                      break;
+                    }
                   }
                 }
                 await widget.repo.linkAccount(
                   _localId!,
                   accId,
-                  displayName: friendName,
+                  displayName: displayName,
                 );
+                if (accId == widget.api.me!.id) {
+                  final mePid = await widget.repo.playerForAccount(accId);
+                  if (mePid != null) await widget.repo.setMePlayerId(mePid);
+                }
                 final outcome = await _syncAfterLink();
                 if (mounted) {
                   setState(() => _linkSyncError = outcome.errorMessage);
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(_linkSyncMessage('已連結好友帳號', outcome)),
+                      content: Text(_linkSyncMessage('已連結雲端帳號', outcome)),
                     ),
                   );
                 }
@@ -648,12 +652,37 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     if (changed) await _load();
   }
 
-  Widget _h2hCard() {
-    final h = _h2h;
-    if (_meId == null || h == null || h.games == 0) {
-      return const PaperCard(child: Text('未一齊打過'));
-    }
-    final net = h.net;
+  void _switchH2hPeriodMode(_H2hPeriodMode next, HeadToHead h) {
+    setState(() {
+      _periodMode = next;
+      final years = h.availableYears;
+      if (next == _H2hPeriodMode.all) {
+        _selectedYear = null;
+        _selectedMonthKey = null;
+      } else if (next == _H2hPeriodMode.yearly) {
+        _selectedMonthKey = null;
+        if (_selectedYear != null && !years.contains(_selectedYear)) {
+          _selectedYear = null;
+        }
+      } else {
+        if (_selectedYear == null || !years.contains(_selectedYear)) {
+          _selectedYear = years.isNotEmpty ? years.first : null;
+        }
+        _selectedMonthKey = null;
+      }
+    });
+  }
+
+  Widget _h2hSummaryCard({
+    required String title,
+    required num net,
+    required int games,
+    required int myBetter,
+    required int theirBetter,
+    required int myNet,
+    required int theirNet,
+    bool showHelp = false,
+  }) {
     final headline = net > 0 ? '佢總共俾咗你' : (net < 0 ? '你總共輸咗俾佢' : '你哋兩清');
     return PaperCard(
       child: Column(
@@ -661,30 +690,31 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         children: [
           Row(
             children: [
-              const Text('對戰紀錄', style: TextStyle(fontWeight: FontWeight.w800)),
-              IconButton(
-                key: const Key('pair-balance-help'),
-                tooltip: '點樣計',
-                icon: const Icon(Icons.help_outline, size: 18),
-                onPressed: () => showDialog(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('「總共輸贏」點樣計？'),
-                    content: const Text(
-                      '每一場用四人嗰場嘅淨輸贏比例分拆：'
-                      '輸家按各贏家佔總贏嘅比例俾錢；贏家之間唔互轉。'
-                      '每筆計到 2 位小數。\n\n'
-                      '想睇逐鋪流水，撳下面「睇流水」。',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('知道'),
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+              if (showHelp)
+                IconButton(
+                  key: const Key('pair-balance-help'),
+                  tooltip: '點樣計',
+                  icon: const Icon(Icons.help_outline, size: 18),
+                  onPressed: () => showDialog(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('「總共輸贏」點樣計？'),
+                      content: const Text(
+                        '每一場用四人嗰場嘅淨輸贏比例分拆：'
+                        '輸家按各贏家佔總贏嘅比例俾錢；贏家之間唔互轉。'
+                        '每筆計到 2 位小數。\n\n'
+                        '想睇逐鋪流水，撳下面「睇流水」。',
                       ),
-                    ],
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('知道'),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
           Row(
@@ -695,23 +725,206 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               ),
               const SizedBox(width: 6),
               Flexible(
-                  child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: MoneyText(net, size: 28))),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: MoneyText(net, size: 28),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            '已找數 · 一齊打咗 ${h.games} 場 · 你較好 ${h.myBetter} 場 · 佢較好 ${h.theirBetter} 場',
+            '已找數 · 一齊打咗 $games 場 · 你較好 $myBetter 場 · 佢較好 $theirBetter 場',
           ),
           Text(
-            '呢 ${h.games} 場：你淨 ${signedMoney(h.myNet)} · 佢淨 ${signedMoney(h.theirNet)}',
+            '呢 $games 場：你淨 ${signedMoney(myNet)} · 佢淨 ${signedMoney(theirNet)}',
             style: const TextStyle(fontSize: 12, color: Color(0x991C140E)),
           ),
         ],
       ),
     );
+  }
+
+  List<Widget> _h2hSection() {
+    final h = _h2h;
+    if (_meId == null || h == null || h.games == 0) {
+      return const [PaperCard(child: Text('未一齊打過'))];
+    }
+    final years = h.availableYears;
+    final byYear = h.byYear;
+    final byMonth = h.byMonth;
+
+    List<SharedSession> visibleSessions;
+    final periodCards = <Widget>[];
+
+    if (_periodMode == _H2hPeriodMode.all) {
+      periodCards.add(
+        _h2hSummaryCard(
+          title: '對戰紀錄（累計）',
+          net: h.net,
+          games: h.games,
+          myBetter: h.myBetter,
+          theirBetter: h.theirBetter,
+          myNet: h.myNet,
+          theirNet: h.theirNet,
+          showHelp: true,
+        ),
+      );
+      visibleSessions = h.sessions;
+    } else if (_periodMode == _H2hPeriodMode.yearly) {
+      final chosenYear =
+          _selectedYear != null && years.contains(_selectedYear)
+              ? _selectedYear
+              : null;
+      final shownYears = chosenYear == null
+          ? byYear
+          : byYear.where((p) => p.year == chosenYear).toList();
+      for (final p in shownYears) {
+        periodCards.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _h2hSummaryCard(
+              title: p.label,
+              net: p.net,
+              games: p.games,
+              myBetter: p.myBetter,
+              theirBetter: p.theirBetter,
+              myNet: p.myNet,
+              theirNet: p.theirNet,
+            ),
+          ),
+        );
+      }
+      visibleSessions = [for (final p in shownYears) ...p.sessions];
+    } else {
+      final chosenYear =
+          _selectedYear != null && years.contains(_selectedYear)
+              ? _selectedYear
+              : null;
+      final monthsInYear = chosenYear == null
+          ? byMonth
+          : byMonth.where((p) => p.year == chosenYear).toList();
+      final chosenMonth = _selectedMonthKey != null &&
+              monthsInYear.any((p) => p.key == _selectedMonthKey)
+          ? _selectedMonthKey
+          : null;
+      final shownMonths = chosenMonth == null
+          ? monthsInYear
+          : monthsInYear.where((p) => p.key == chosenMonth).toList();
+      for (final p in shownMonths) {
+        periodCards.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _h2hSummaryCard(
+              title: p.label,
+              net: p.net,
+              games: p.games,
+              myBetter: p.myBetter,
+              theirBetter: p.theirBetter,
+              myNet: p.myNet,
+              theirNet: p.theirNet,
+            ),
+          ),
+        );
+      }
+      visibleSessions = [for (final p in shownMonths) ...p.sessions];
+    }
+
+    final monthsForChips = _selectedYear == null
+        ? const <HeadToHeadPeriod>[]
+        : byMonth.where((p) => p.year == _selectedYear).toList();
+
+    return [
+      SegmentedButton<_H2hPeriodMode>(
+        key: const Key('friend-h2h-period-mode'),
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: _H2hPeriodMode.all, label: Text('全部')),
+          ButtonSegment(value: _H2hPeriodMode.yearly, label: Text('每年')),
+          ButtonSegment(value: _H2hPeriodMode.monthly, label: Text('每年每月')),
+        ],
+        selected: {_periodMode},
+        onSelectionChanged: (s) => _switchH2hPeriodMode(s.first, h),
+      ),
+      if (_periodMode != _H2hPeriodMode.all && years.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: const Text('全部年份'),
+                  selected: _selectedYear == null,
+                  onSelected: (_) => setState(() {
+                    _selectedYear = null;
+                    _selectedMonthKey = null;
+                  }),
+                ),
+              ),
+              for (final y in years)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text('$y年'),
+                    selected: _selectedYear == y,
+                    onSelected: (_) => setState(() {
+                      _selectedYear = y;
+                      _selectedMonthKey = null;
+                    }),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+      if (_periodMode == _H2hPeriodMode.monthly &&
+          monthsForChips.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: const Text('全年各月'),
+                  selected: _selectedMonthKey == null,
+                  onSelected: (_) => setState(() => _selectedMonthKey = null),
+                ),
+              ),
+              for (final m in monthsForChips)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text('${m.month}月'),
+                    selected: _selectedMonthKey == m.key,
+                    onSelected: (_) =>
+                        setState(() => _selectedMonthKey = m.key),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+      const SizedBox(height: 12),
+      ...periodCards,
+      const SizedBox(height: 12),
+      for (final s in visibleSessions)
+        _SharedRow(
+          s,
+          name: _name,
+          onTap: s.session.remote
+              ? null
+              : () => openLedgerFor(
+                    context,
+                    widget.repo,
+                    s.session.id,
+                  ),
+        ),
+    ];
   }
 }
 

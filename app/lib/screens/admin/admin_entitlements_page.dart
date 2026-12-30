@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../admin/admin_service.dart';
 import 'admin_common.dart';
+import 'admin_overview_page.dart';
 
 /// 「快到期」= 幾多日內。
 const expiringSoonDays = 7;
@@ -17,7 +18,10 @@ class AdminEntitlementsPage extends StatefulWidget {
 class _AdminEntitlementsPageState extends State<AdminEntitlementsPage> {
   String? _source;
   bool _expiring = false;
-  final _loader = GlobalKey<AdminLoaderState<List<Map<String, dynamic>>>>();
+  bool? _premiumRequiredOverride;
+  final _loader = GlobalKey<
+      AdminLoaderState<
+          ({bool? premiumRequired, List<Map<String, dynamic>> items})>>();
 
   static const _sources = [
     (null, '全部'),
@@ -54,30 +58,49 @@ class _AdminEntitlementsPageState extends State<AdminEntitlementsPage> {
               ]),
             ),
             Expanded(
-              child: AdminLoader<List<Map<String, dynamic>>>(
+              child: AdminLoader<
+                  ({bool? premiumRequired, List<Map<String, dynamic>> items})>(
                 key: _loader,
-                load: () => widget.service.entitlements(
+                load: () async {
+                  _premiumRequiredOverride = null;
+                  return widget.service.entitlementsWithSettings(
                     source: _source,
-                    expiringDays: _expiring ? expiringSoonDays : null),
-                builder: (context, list, _) => ListView(
-                  children: [
-                    if (list.isEmpty) const ListTile(title: Text('冇結果')),
-                    for (final e in list)
-                      ListTile(
-                        leading: Icon(e['active'] == true
-                            ? Icons.workspace_premium
-                            : Icons.workspace_premium_outlined),
-                        title: Text('@${e['username'] ?? '—'}',
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(
-                          '${e['source']} · ${e['status']} · '
-                          '${e['permanent'] == true ? '永久' : fmtAdminTime(e['expiresAt'])}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    expiringDays: _expiring ? expiringSoonDays : null,
+                  );
+                },
+                builder: (context, data, _) {
+                  final list = data.items;
+                  final req = _premiumRequiredOverride ?? data.premiumRequired;
+                  return ListView(
+                    children: [
+                      if (req != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                          child: PremiumRequiredToggleCard(
+                            service: widget.service,
+                            value: req,
+                            onChanged: (v) =>
+                                setState(() => _premiumRequiredOverride = v),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
+                      if (list.isEmpty) const ListTile(title: Text('冇結果')),
+                      for (final e in list)
+                        ListTile(
+                          leading: Icon(e['active'] == true
+                              ? Icons.workspace_premium
+                              : Icons.workspace_premium_outlined),
+                          title: Text('@${e['username'] ?? '—'}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                            '${e['source']} · ${e['status']} · '
+                            '${e['permanent'] == true ? '永久' : fmtAdminTime(e['expiresAt'])}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ),
           ],

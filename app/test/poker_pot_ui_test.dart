@@ -217,4 +217,23 @@ void main() {
     expect(find.byKey(const Key('poker-main-pot')), findsOneWidget);
     expect(find.byKey(const Key('poker-side-pot-1')), findsOneWidget);
   });
+
+  test('pokerLiveSidePots does not split when nobody is all-in', () {
+    final potsNoAllIn = pokerLiveSidePots(
+      contributions: const {'a': 10, 'b': 20, 'c': 0},
+      folded: const {},
+      chips: const {'a': 990, 'b': 980, 'c': 1000},
+    );
+    expect(potsNoAllIn.length, 1);
+    expect(potsNoAllIn.first.amount, 30);
+
+    final potsWithAllIn = pokerLiveSidePots(
+      contributions: const {'a': 20, 'b': 40, 'c': 40},
+      folded: const {},
+      chips: const {'a': 0, 'b': 960, 'c': 960},
+    );
+    expect(potsWithAllIn.length, 2);
+    expect(potsWithAllIn[0].amount, 60);
+    expect(potsWithAllIn[1].amount, 40);
+  });
 }

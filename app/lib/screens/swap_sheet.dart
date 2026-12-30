@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -38,6 +39,7 @@ class _SwapSheet extends StatefulWidget {
 class _SwapSheetState extends State<_SwapSheet> {
   late int? _seat = widget.initialSeat;
   Candidate? _picked;
+  Player? _pickedBench;
   final _name = TextEditingController();
   List<Candidate> _candidates = [];
   RosterData? _roster;
@@ -55,6 +57,14 @@ class _SwapSheetState extends State<_SwapSheet> {
   }
 
   Future<void> _load() async {
+    final local = await _loader.loadLocalOnly(
+      exceptSession: widget.game.session.id,
+    );
+    if (!mounted) return;
+    setState(() {
+      _roster = local;
+      _candidates = local.candidates;
+    });
     final roster = await _loader.loadAll(exceptSession: widget.game.session.id);
     if (!mounted) return;
     setState(() {
@@ -72,7 +82,13 @@ class _SwapSheetState extends State<_SwapSheet> {
     super.dispose();
   }
 
-  /// 同圈排序：用留低嘅人（要走嗰個唔計票、亦唔會出現）。
+  static int _candidatePriority(Candidate c) =>
+      (c.self ? 8 : 0) +
+      (c.friend ? 4 : 0) +
+      (c.accountId != null ? 2 : 0) +
+      (c.playerId != null ? 1 : 0);
+
+  /// 同圈排序：用留低嘅人（要走嗰個唔計票、亦唔會出現），並按名稱去重避免重複列。
   List<CandidateSection> _sections() {
     final roster = _roster;
     if (roster == null) return const [];
@@ -84,15 +100,28 @@ class _SwapSheetState extends State<_SwapSheet> {
     final leaving = _seat == null
         ? const <Candidate>[]
         : [roster.candidateFor(players[_seat!].id, players[_seat!].name)];
-    final names = players.map((p) => p.name).toSet();
+    final seatedIds = {for (final p in players) p.id};
+    final seatedNames = {for (final p in players) p.name.trim().toLowerCase()};
     final benchIds = {for (final b in widget.game.quickSwapBench) b.id};
+    final benchNames = {
+      for (final b in widget.game.quickSwapBench) b.name.trim().toLowerCase(),
+    };
+    final dedupByName = <String, Candidate>{};
+    for (final c in roster.candidates) {
+      final norm = c.name.trim().toLowerCase();
+      if (norm.isEmpty) continue;
+      if (seatedNames.contains(norm) || benchNames.contains(norm)) continue;
+      if (c.playerId != null &&
+          (seatedIds.contains(c.playerId) || benchIds.contains(c.playerId))) {
+        continue;
+      }
+      final prev = dedupByName[norm];
+      if (prev == null || _candidatePriority(c) > _candidatePriority(prev)) {
+        dedupByName[norm] = c;
+      }
+    }
     return rankCandidates(
-      candidates: [
-        for (final c in roster.candidates)
-          if (!names.contains(c.name) &&
-              (c.playerId == null || !benchIds.contains(c.playerId)))
-            c,
-      ],
+      candidates: dedupByName.values.toList(),
       seated: staying,
       exclude: leaving,
       membership: roster.membership,
@@ -127,6 +156,44 @@ class _SwapSheetState extends State<_SwapSheet> {
     }
   }
 
+  Future<void> _pickBench(Player benchPlayer) async {
+    if (_swapping) return;
+    if (_seat != null) {
+      await _swapWithPlayer(benchPlayer);
+      return;
+    }
+    setState(() {
+      _pickedBench = benchPlayer;
+      _picked = null;
+      _name.text = benchPlayer.name;
+      _error = '已揀 ${benchPlayer.name}，請點上方座位即刻換入';
+    });
+  }
+
+  /// 場上互換座位：已揀定一個座位後，點選另一個在座玩家即刻對調座位。
+  Future<void> _exchangeWithSeat(int targetSeat) async {
+    final seat = _seat;
+    if (seat == null || _swapping) {
+      setState(() => _error = '請先揀要換位嘅座位');
+      return;
+    }
+    if (seat == targetSeat) return;
+    setState(() {
+      _swapping = true;
+      _error = null;
+    });
+    final ok = await widget.game.exchangeSeats(seat, targetSeat);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context);
+    } else {
+      setState(() {
+        _swapping = false;
+        _error = widget.game.error;
+      });
+    }
+  }
+
   Future<void> _pickCandidate(Candidate c) async {
     if (c.busy) {
       setState(() => _error = '${c.name} $busyLabel');
@@ -136,8 +203,9 @@ class _SwapSheetState extends State<_SwapSheet> {
     if (seat == null) {
       setState(() {
         _picked = c;
+        _pickedBench = null;
         _name.text = c.name;
-        _error = null;
+        _error = '已揀 ${c.name}，請點上方座位即刻換入';
       });
       return;
     }
@@ -169,15 +237,30 @@ class _SwapSheetState extends State<_SwapSheet> {
     final seat = _seat;
     final typed = _name.text.trim();
     if (seat == null) return setState(() => _error = '揀邊個位換人');
+    if (_pickedBench != null) {
+      await _swapWithPlayer(_pickedBench!);
+      return;
+    }
     if (_picked == null && typed.isEmpty) {
       return setState(() => _error = '揀好友或者打新玩家名');
     }
-    if (_picked == null && widget.game.players.any((p) => p.name == typed)) {
+    final norm = typed.toLowerCase();
+    if (_picked == null &&
+        widget.game.players.any((p) => p.name.trim().toLowerCase() == norm)) {
       return setState(() => _error = '$typed 已經坐咗喺枱');
+    }
+    // 優先對應場邊候補玩家，避免重建同名副本或誤選其他玩家
+    final benchMatch = widget.game.quickSwapBench
+        .where((b) => b.name.trim().toLowerCase() == norm)
+        .firstOrNull;
+    if (_picked == null && benchMatch != null) {
+      await _swapWithPlayer(benchMatch);
+      return;
     }
     final c = _picked ??
         _candidates
-            .where((c) => c.playerId != null && c.name == typed)
+            .where((c) =>
+                c.playerId != null && c.name.trim().toLowerCase() == norm)
             .firstOrNull;
     if (c != null) {
       await _pickCandidate(c);
@@ -193,57 +276,114 @@ class _SwapSheetState extends State<_SwapSheet> {
     final players = game.players;
     final out = _seat == null ? null : players[_seat!];
     final bench = game.quickSwapBench;
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 16,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    out != null
-                        ? '換人 · ${seatWind(_seat!)} ${out.name}'
-                        : '換人',
-                    style: Theme.of(context).textTheme.titleLarge,
+    final sheetH = math.min(MediaQuery.sizeOf(context).height * 0.82, 660.0);
+    return SizedBox(
+      height: sheetH,
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 16,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      out != null
+                          ? '換人 · ${seatWind(_seat!)} ${out.name}'
+                          : '換人',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  if (out != null)
+                    Text(
+                      '點選即可即刻換入',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.felt,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text('1. 揀座位（換人或換位）', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < players.length; i++)
+                    ChoiceChip(
+                      key: Key('swap-pick-seat-$i'),
+                      avatar: PlayerAvatar(
+                        name: players[i].name,
+                        bytes: game.avatars[players[i].id],
+                        size: 24,
+                      ),
+                      label: Text('${seatWind(i)} ${players[i].name}'),
+                      selected: _seat == i,
+                      onSelected: (_) {
+                        setState(() {
+                          _seat = i;
+                          _error = null;
+                        });
+                        if (_pickedBench != null) {
+                          _swapWithPlayer(_pickedBench!);
+                        } else if (_picked != null) {
+                          _pickCandidate(_picked!);
+                        }
+                      },
+                    ),
+                ],
+              ),
+              if (_seat != null && players.length > 1) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.goldSoft.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppColors.gold.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '場上互換座位（同 ${seatWind(_seat!)} ${players[_seat!].name} 對調）',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (var i = 0; i < players.length; i++)
+                            if (i != _seat)
+                              ActionChip(
+                                key: Key('swap-seat-exchange-$i'),
+                                avatar: PlayerAvatar(
+                                  name: players[i].name,
+                                  bytes: game.avatars[players[i].id],
+                                  size: 24,
+                                ),
+                                label: Text('同 ${seatWind(i)} ${players[i].name} 換位'),
+                                onPressed: _swapping
+                                    ? null
+                                    : () => _exchangeWithSeat(i),
+                              ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                if (out != null)
-                  Text(
-                    '點選即可即刻換入',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: AppColors.felt,
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
               ],
-            ),
-            const SizedBox(height: 12),
-            Text('1. 邊個走', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (var i = 0; i < players.length; i++)
-                  ChoiceChip(
-                    avatar: PlayerAvatar(
-                      name: players[i].name,
-                      bytes: game.avatars[players[i].id],
-                      size: 24,
-                    ),
-                    label: Text('${seatWind(i)} ${players[i].name}'),
-                    selected: _seat == i,
-                    onSelected: (_) => setState(() => _seat = i),
-                  ),
-              ],
-            ),
             if (bench.isNotEmpty) ...[
               const SizedBox(height: 14),
               Text(
@@ -268,10 +408,12 @@ class _SwapSheetState extends State<_SwapSheet> {
                             ? '${bench[i].name}（等最耐）'
                             : bench[i].name,
                       ),
-                      backgroundColor: i == 0 ? AppColors.goldSoft : null,
+                      backgroundColor: _pickedBench?.id == bench[i].id
+                          ? AppColors.gold
+                          : (i == 0 ? AppColors.goldSoft : null),
                       onPressed: _swapping
                           ? null
-                          : () => _swapWithPlayer(bench[i]),
+                          : () => _pickBench(bench[i]),
                     ),
                 ],
               ),
@@ -299,8 +441,12 @@ class _SwapSheetState extends State<_SwapSheet> {
             TextField(
               controller: _name,
               onChanged: (v) => setState(() {
-                if (_picked != null && _picked!.name != v.trim()) {
+                final clean = v.trim();
+                if (_picked != null && _picked!.name != clean) {
                   _picked = null;
+                }
+                if (_pickedBench != null && _pickedBench!.name != clean) {
+                  _pickedBench = null;
                 }
               }),
               decoration: InputDecoration(
@@ -338,6 +484,7 @@ class _SwapSheetState extends State<_SwapSheet> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

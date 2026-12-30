@@ -14,7 +14,7 @@ class TutorialPage {
 }
 
 /// App 顯示版本號（同 pubspec.yaml 同步）。
-const appVersionLabel = 'v1.0.64+76';
+const appVersionLabel = 'v1.0.103+115';
 
 const tutorialPages = <TutorialPage>[
   TutorialPage(
@@ -50,9 +50,9 @@ const tutorialPages = <TutorialPage>[
   ),
   TutorialPage(
     icon: 'event_seat',
-    title: '座位、兩點換人同跑馬輪換',
+    title: '座位、拖拉換人同跑馬輪換',
     body: '四個位對應東南西北，標咗「自己」嗰個係你——對帳、統計、同步都跟住呢個身份。\n'
-        '• 兩點換人：直接點選兩位座位互換，或中途搵好友／本機牌友入替。\n'
+        '• 場邊／離場方框（清章與跑馬仔）：獨立顯示已入局但唔喺場上嘅玩家同現時正負數，直接拖拉佢哋到場上任何一個座位卡即可換人，亦可隨時「+ 加人」。\n'
         '• 跑馬仔 5+ 人輪換：設定候補隊列並開啟輪換後，食糊或自摸會自動輪換落場（槓同追豬唔會觸發），雙響會自動補位；重入牌枱亦會保留隊列。',
   ),
   TutorialPage(
@@ -67,7 +67,7 @@ const tutorialPages = <TutorialPage>[
     icon: 'receipt_long',
     title: '全日局同直接補錄',
     body: '• 全日局：開一個全日局揀 4–12 人，一日內自由切換清章、跑馬仔、德州撲克，中途可以隨時加人，散場一次過合併全部場次計統一找數。\n'
-        '• 直接補錄：打完唔想逐鋪記？主頁或全日局內撳「直接補錄」，填日期、玩法、參與者同各人淨贏輸，系統即時核對零和（可一鍵自動補齊最後一人），儲存後即寫入戰績、對帳同雲端同步。',
+        '• 直接補錄：主頁或全日局內撳「補錄」，支援香港麻雀（清章）同跑馬仔超過 4 人（含中途換人，最多 12 人），即時核對零和並可一鍵補齊最後一人；亦可喺補錄頁直接開「全日局補錄」，邏輯同普通全日局一致。',
   ),
   TutorialPage(
     icon: 'payments',

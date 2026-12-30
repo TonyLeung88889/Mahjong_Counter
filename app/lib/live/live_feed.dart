@@ -26,13 +26,26 @@ class LiveGameSummary {
     required this.ownerName,
     required this.nets,
     this.ownerId,
+    this.groupId,
+    this.groupName,
+    this.mode,
   });
+
+  static GameMode? _parseMode(Object? raw) => switch (raw?.toString()) {
+        'hongKong' => GameMode.hongKong,
+        'paoma' => GameMode.paoma,
+        'poker' => GameMode.poker,
+        _ => null,
+      };
 
   factory LiveGameSummary.fromJson(Map<String, dynamic> j) => LiveGameSummary(
         id: j['id'] as String,
         title: j['title'] as String? ?? '牌局',
         ownerName: j['ownerName'] as String? ?? '',
         ownerId: j['ownerId'] as String?,
+        groupId: j['groupId'] as String?,
+        groupName: j['groupName'] as String?,
+        mode: _parseMode(j['mode']),
         nets: [
           for (final p in (j['players'] as List? ?? const [])
               .cast<Map<String, dynamic>>())
@@ -44,6 +57,9 @@ class LiveGameSummary {
 
   /// 枱主帳號（轉讓之後會變）。
   final String? ownerId;
+  final String? groupId;
+  final String? groupName;
+  final GameMode? mode;
   final String title;
   final String ownerName;
   final List<(String, int)> nets;

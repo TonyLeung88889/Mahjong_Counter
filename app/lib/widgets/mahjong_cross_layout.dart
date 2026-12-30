@@ -77,7 +77,7 @@ class MahjongCrossGrid extends StatelessWidget {
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width - 24;
         final sideGap = gap * 0.75;
-        final centerW = (maxW * 0.22).clamp(64.0, 110.0);
+        final centerW = (maxW * 0.25).clamp(76.0, 118.0);
         final sideAvail = ((maxW - centerW - sideGap * 2) / 2)
             .clamp(0.0, double.infinity);
         // 四個座位格統一相同寬度，並各自於可用空間內置中。
@@ -113,7 +113,7 @@ class MahjongCrossGrid extends StatelessWidget {
   }
 }
 
-/// 可重用的十字型座位預覽／點選互換板（用於開枱設定與全日局開新場）。
+/// 可重用的十字型座位預覽／點選與拖拉互換板（用於開枱設定與全日局開新場）。
 class MahjongCrossSeatBoard extends StatelessWidget {
   const MahjongCrossSeatBoard({
     super.key,
@@ -122,6 +122,8 @@ class MahjongCrossSeatBoard extends StatelessWidget {
     this.bottomSeatIndex = 0,
     this.selectedSeatIndex,
     this.onTapSeat,
+    this.onSwapSeats,
+    this.onDropExternal,
     this.onRotatePerspective,
   });
 
@@ -130,6 +132,8 @@ class MahjongCrossSeatBoard extends StatelessWidget {
   final int bottomSeatIndex;
   final int? selectedSeatIndex;
   final ValueChanged<int>? onTapSeat;
+  final void Function(int fromSeat, int toSeat)? onSwapSeats;
+  final void Function(int targetSeat, Object data)? onDropExternal;
   final VoidCallback? onRotatePerspective;
 
   @override
@@ -137,15 +141,22 @@ class MahjongCrossSeatBoard extends StatelessWidget {
     if (seatNames.length < 4) return const SizedBox.shrink();
     final slots = MahjongCrossSlots.fromBottom(bottomSeatIndex);
     final cs = Theme.of(context).colorScheme;
+    final canDrag = onSwapSeats != null || onDropExternal != null;
 
-    Widget seatTile(int idx, String role) {
-      final selected = selectedSeatIndex == idx;
+    Widget buildBox(
+      int idx,
+      String role, {
+      required bool selected,
+      required bool hovering,
+    }) {
       final wind = idx < windLabels.length ? windLabels[idx] : '${idx + 1}';
       final name = seatNames[idx].trim().isEmpty ? '$wind位' : seatNames[idx];
       return Material(
-        color: selected
-            ? cs.primaryContainer
-            : cs.surfaceContainerHighest.withValues(alpha: 0.65),
+        color: hovering
+            ? cs.tertiaryContainer
+            : (selected
+                ? cs.primaryContainer
+                : cs.surfaceContainerHighest.withValues(alpha: 0.65)),
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
@@ -155,20 +166,22 @@ class MahjongCrossSeatBoard extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: selected ? cs.primary : cs.outlineVariant,
-                width: selected ? 1.5 : 1,
+                color: hovering
+                    ? cs.tertiary
+                    : (selected ? cs.primary : cs.outlineVariant),
+                width: (hovering || selected) ? 1.8 : 1,
               ),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '$wind · $role',
+                  hovering ? '放手互換' : '$wind · $role',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
+                        color: hovering ? cs.tertiary : cs.primary,
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
                 const SizedBox(height: 2),
@@ -185,6 +198,60 @@ class MahjongCrossSeatBoard extends StatelessWidget {
             ),
           ),
         ),
+      );
+    }
+
+    Widget seatTile(int idx, String role) {
+      final selected = selectedSeatIndex == idx;
+      if (!canDrag) {
+        return buildBox(idx, role, selected: selected, hovering: false);
+      }
+      final wind = idx < windLabels.length ? windLabels[idx] : '${idx + 1}';
+      final name = seatNames[idx].trim().isEmpty ? '$wind位' : seatNames[idx];
+      return DragTarget<Object>(
+        key: ValueKey('cross-seat-target-$idx'),
+        onWillAcceptWithDetails: (details) {
+          final data = details.data;
+          if (data is int) return onSwapSeats != null && data != idx;
+          return onDropExternal != null;
+        },
+        onAcceptWithDetails: (details) {
+          final data = details.data;
+          if (data is int) {
+            onSwapSeats?.call(data, idx);
+          } else {
+            onDropExternal?.call(idx, data);
+          }
+        },
+        builder: (context, candidateData, rejectedData) {
+          final box = buildBox(
+            idx,
+            role,
+            selected: selected,
+            hovering: candidateData.isNotEmpty,
+          );
+          if (onSwapSeats == null) return box;
+          return Draggable<int>(
+            data: idx,
+            feedback: Material(
+              elevation: 6,
+              borderRadius: BorderRadius.circular(12),
+              color: cs.primaryContainer,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Text(
+                  '$wind · $name',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+              ),
+            ),
+            childWhenDragging: Opacity(opacity: 0.35, child: box),
+            child: box,
+          );
+        },
       );
     }
 
@@ -212,7 +279,14 @@ class MahjongCrossSeatBoard extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               onPressed: onRotatePerspective,
-              child: const Text('↺ 轉', style: TextStyle(fontSize: 11)),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.rotate_left, size: 13),
+                  SizedBox(width: 2),
+                  Text('轉', style: TextStyle(fontSize: 11)),
+                ],
+              ),
             ),
         ],
       ),

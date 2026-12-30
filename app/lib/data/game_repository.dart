@@ -174,6 +174,14 @@ class GameRepository {
   Future<String?> loadPaomaRotation(String sessionId) =>
       getKv('paoma_rotation:$sessionId');
 
+  /// 持久化麻雀／跑馬仔場邊候補玩家名單（重入牌局保留）。
+  Future<void> saveTableBench(String sessionId, String? encoded) async {
+    await setKv('table_bench:$sessionId', encoded);
+  }
+
+  Future<String?> loadTableBench(String sessionId) =>
+      getKv('table_bench:$sessionId');
+
   /// 「我」係邊個本機玩家。未揀過就用最近一場第一個座位（開枱預設「你」）。
   Future<String?> mePlayerId() async {
     final saved = await getKv('me_player_id');
@@ -1357,10 +1365,22 @@ ORDER BY h.session_id, h.hand_index
     return out;
   }
 
-  /// 開分類：建立者（本機「我」）自動入成員。
+  /// 開分類：若已有同名分類（不分大小寫）就直接重用，避免產生重複圈子；
+  /// 新建時建立者（本機「我」）自動入成員。
   Future<SavedGroup> createGroup(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('圈子名稱唔可以空白');
+    }
+    final existing = await allGroups();
+    final key = trimmed.toLowerCase();
+    for (final g in existing) {
+      if (g.name.trim().toLowerCase() == key) {
+        return g;
+      }
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
-    final group = SavedGroup(id: newId(), name: name, updatedAt: now);
+    final group = SavedGroup(id: newId(), name: trimmed, updatedAt: now);
     await db.insert('groups', {
       'id': group.id,
       'name': group.name,
@@ -1461,6 +1481,259 @@ ORDER BY h.session_id, h.hand_index
       );
     });
     notifyChanged();
+  }
+
+  /// 將本機／匯入圈子 [fromGroupId] 遷移並合併至現有圈子 [intoGroupId]：
+  /// - 所有牌局（sessions）與全日局（day_sessions）改掛 [intoGroupId] 並標記待同步
+  /// - 成員（group_members）併入 [intoGroupId]
+  /// - 對帳（pair_balances、pair_game_balances）累加併入 [intoGroupId]
+  /// - 刪除原圈子 [fromGroupId]（留 tombstone 通知伺服器清理）
+  /// 回傳遷移嘅牌局場數。
+  Future<int> mergeGroupInto({
+    required String fromGroupId,
+    required String intoGroupId,
+  }) async {
+    if (fromGroupId == intoGroupId) return 0;
+    final targetRows = await db.query(
+      'groups',
+      columns: ['id', 'i_am_owner'],
+      where: 'id = ?',
+      whereArgs: [intoGroupId],
+      limit: 1,
+    );
+    if (targetRows.isEmpty) {
+      throw ArgumentError('目標圈子唔存在');
+    }
+    final targetOwned = (targetRows.first['i_am_owner'] as int?) != 0;
+
+    final movedSessionRows = await db.query(
+      'sessions',
+      columns: ['id'],
+      where: 'group_id = ?',
+      whereArgs: [fromGroupId],
+    );
+    final movedSessionIds = [
+      for (final r in movedSessionRows) r['id'] as String,
+    ];
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    await db.transaction((txn) async {
+      // 1. 牌局與全日局改掛目標圈子
+      await txn.update(
+        'sessions',
+        {'group_id': intoGroupId},
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+      await txn.update(
+        'day_sessions',
+        {'group_id': intoGroupId},
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+
+      // 2. 成員併入目標圈子
+      final memberRows = await txn.query(
+        'group_members',
+        columns: ['player_id'],
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+      for (final m in memberRows) {
+        await txn.insert(
+          'group_members',
+          {'group_id': intoGroupId, 'player_id': m['player_id']},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await txn.delete(
+        'group_members',
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+
+      // 3. 合併 pair_balances
+      final pbRows = await txn.query(
+        'pair_balances',
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+      for (final r in pbRows) {
+        final a = r['player_a'] as String;
+        final b = r['player_b'] as String;
+        await txn.delete(
+          'pair_balances',
+          where: 'player_a = ? AND player_b = ? AND group_id = ?',
+          whereArgs: [a, b, fromGroupId],
+        );
+        final existing = await txn.query(
+          'pair_balances',
+          where: 'player_a = ? AND player_b = ? AND group_id = ?',
+          whereArgs: [a, b, intoGroupId],
+        );
+        if (existing.isEmpty) {
+          await txn.insert('pair_balances', {
+            'player_a': a,
+            'player_b': b,
+            'group_id': intoGroupId,
+            'net_amount': r['net_amount'],
+            'games_count': r['games_count'],
+            'hu_count': r['hu_count'],
+            'chong_count': r['chong_count'],
+            'zimo_count': r['zimo_count'],
+            'updated_at': now,
+          });
+        } else {
+          final e = existing.first;
+          await txn.update(
+            'pair_balances',
+            {
+              'net_amount': (e['net_amount'] as num).toDouble() +
+                  (r['net_amount'] as num).toDouble(),
+              'games_count':
+                  (e['games_count'] as int) + (r['games_count'] as int),
+              'hu_count': (e['hu_count'] as int) + (r['hu_count'] as int),
+              'chong_count':
+                  (e['chong_count'] as int) + (r['chong_count'] as int),
+              'zimo_count': (e['zimo_count'] as int) + (r['zimo_count'] as int),
+              'updated_at': now,
+            },
+            where: 'player_a = ? AND player_b = ? AND group_id = ?',
+            whereArgs: [a, b, intoGroupId],
+          );
+        }
+      }
+
+      // 4. 合併 pair_game_balances
+      final pgbRows = await txn.query(
+        'pair_game_balances',
+        where: 'group_id = ?',
+        whereArgs: [fromGroupId],
+      );
+      for (final r in pgbRows) {
+        final a = r['player_a'] as String;
+        final b = r['player_b'] as String;
+        final gtype = r['game_type'] as String;
+        await txn.delete(
+          'pair_game_balances',
+          where:
+              'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+          whereArgs: [a, b, fromGroupId, gtype],
+        );
+        final existing = await txn.query(
+          'pair_game_balances',
+          where:
+              'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+          whereArgs: [a, b, intoGroupId, gtype],
+        );
+        if (existing.isEmpty) {
+          await txn.insert('pair_game_balances', {
+            'player_a': a,
+            'player_b': b,
+            'group_id': intoGroupId,
+            'game_type': gtype,
+            'net_amount': r['net_amount'],
+            'games_count': r['games_count'],
+            'updated_at': now,
+          });
+        } else {
+          final e = existing.first;
+          await txn.update(
+            'pair_game_balances',
+            {
+              'net_amount': (e['net_amount'] as num).toDouble() +
+                  (r['net_amount'] as num).toDouble(),
+              'games_count':
+                  (e['games_count'] as int) + (r['games_count'] as int),
+              'updated_at': now,
+            },
+            where:
+                'player_a = ? AND player_b = ? AND group_id = ? AND game_type = ?',
+            whereArgs: [a, b, intoGroupId, gtype],
+          );
+        }
+      }
+
+      // 5. 刪除原圈子並寫入 tombstone
+      await txn.delete('groups', where: 'id = ?', whereArgs: [fromGroupId]);
+      await txn.insert(
+        'group_tombstones',
+        {'group_id': fromGroupId, 'deleted_at': now},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+
+    if (targetOwned) {
+      await _touchGroup(intoGroupId);
+    }
+    for (final sid in movedSessionIds) {
+      await _markPending(sid);
+    }
+    notifyChanged();
+    return movedSessionIds.length;
+  }
+
+  /// 自動合併同名重複圈子（忽略前後空白與大小寫）：
+  /// 保留優先序：已同步雲端（synced_at != null）> 場數較多 > 成員較多 > 建立較早。
+  /// 回傳被合併移除嘅重複圈子數量。
+  Future<int> deduplicateGroupsByName() async {
+    final rows = await db.query(
+      'groups',
+      columns: ['id', 'name', 'synced_at', 'created_at', 'i_am_owner'],
+      orderBy: 'created_at ASC',
+    );
+    if (rows.length < 2) return 0;
+
+    final buckets = <String, List<Map<String, Object?>>>{};
+    for (final r in rows) {
+      final key = (r['name'] as String? ?? '').trim().toLowerCase();
+      if (key.isEmpty) continue;
+      buckets.putIfAbsent(key, () => []).add(r);
+    }
+    final duplicateBuckets = [
+      for (final b in buckets.values)
+        if (b.length > 1) b,
+    ];
+    if (duplicateBuckets.isEmpty) return 0;
+
+    final sessionCounts = <String, int>{};
+    for (final r in await db.rawQuery(
+      'SELECT group_id, COUNT(*) AS n FROM sessions '
+      'WHERE group_id IS NOT NULL GROUP BY group_id',
+    )) {
+      sessionCounts[r['group_id'] as String] = (r['n'] as num).toInt();
+    }
+    final memberCounts = <String, int>{};
+    for (final r in await db.rawQuery(
+      'SELECT group_id, COUNT(*) AS n FROM group_members GROUP BY group_id',
+    )) {
+      memberCounts[r['group_id'] as String] = (r['n'] as num).toInt();
+    }
+
+    var mergedCount = 0;
+    for (final bucket in duplicateBuckets) {
+      final sorted = [...bucket]..sort((a, b) {
+          final aSynced = a['synced_at'] != null ? 1 : 0;
+          final bSynced = b['synced_at'] != null ? 1 : 0;
+          if (aSynced != bSynced) return bSynced.compareTo(aSynced);
+          final aSessions = sessionCounts[a['id'] as String] ?? 0;
+          final bSessions = sessionCounts[b['id'] as String] ?? 0;
+          if (aSessions != bSessions) return bSessions.compareTo(aSessions);
+          final aMembers = memberCounts[a['id'] as String] ?? 0;
+          final bMembers = memberCounts[b['id'] as String] ?? 0;
+          if (aMembers != bMembers) return bMembers.compareTo(aMembers);
+          final aCreated = (a['created_at'] as int?) ?? 0;
+          final bCreated = (b['created_at'] as int?) ?? 0;
+          return aCreated.compareTo(bCreated);
+        });
+      final canonicalId = sorted.first['id'] as String;
+      for (var i = 1; i < sorted.length; i++) {
+        final dupId = sorted[i]['id'] as String;
+        await mergeGroupInto(fromGroupId: dupId, intoGroupId: canonicalId);
+        mergedCount += 1;
+      }
+    }
+    return mergedCount;
   }
 
   Future<List<String>> groupTombstones() async {
@@ -1837,6 +2110,30 @@ ORDER BY p.name
     await _markPending(sessionId);
   }
 
+  /// 修改牌局日期（即使已結算仍可只改日期，唔會改動任何分數、鋪數或對帳金額），並標待同步。
+  Future<void> updateSessionDate(String sessionId, DateTime date) async {
+    final rows = await db.query(
+      'sessions',
+      columns: ['settled_at'],
+      where: 'id = ?',
+      whereArgs: [sessionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final ms = date.millisecondsSinceEpoch;
+    final hasSettled = rows.first['settled_at'] != null;
+    await db.update(
+      'sessions',
+      {
+        'started_at': ms,
+        if (hasSettled) 'settled_at': ms,
+      },
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+    await _markPending(sessionId);
+  }
+
   /// G-P1-03：開場後唔准改 Jackpot（或其他 rules_json）。
   /// 若 attempted 改咗 jackpot* → 寫入被拒，回傳 false。
   Future<bool> tryReplaceSessionRules(
@@ -1917,7 +2214,7 @@ ORDER BY p.name
     });
     var i = 0;
     for (final pl in players) {
-      if (i >= 4) break;
+      if (i >= 12) break;
       final key = pl['key'] as String?;
       if (key == null) continue;
       await db.insert('seats', {
@@ -1958,6 +2255,13 @@ ORDER BY p.name
     }
     final resolvedGroupId =
         (groupId != null && groupId.trim().isNotEmpty) ? groupId.trim() : s.groupId;
+    if (resolvedGroupId != null && resolvedGroupId.isNotEmpty) {
+      for (final p in s.participants) {
+        if (!isAutoPlaceholderPlayerName(p.name)) {
+          await addMember(resolvedGroupId, p.id);
+        }
+      }
+    }
     await db.insert('sessions', {
       'id': s.id,
       'title': s.title,
@@ -2236,10 +2540,23 @@ ORDER BY w.id ASC
     ];
   }
 
-  /// 記低一次換人（新玩家會先寫入 players）。
+  /// 記低一次換人（新玩家會先寫入 players；如牌局屬圈子，同步加入圈子成員）。
   Future<void> insertSwap(String sessionId, SeatSwap swap) async {
     await _markPending(sessionId);
     await upsertPlayer(swap.incoming);
+    if (!isAutoPlaceholderPlayerName(swap.incoming.name)) {
+      final rows = await db.query(
+        'sessions',
+        columns: ['group_id'],
+        where: 'id = ?',
+        whereArgs: [sessionId],
+        limit: 1,
+      );
+      final gid = rows.isEmpty ? null : (rows.first['group_id'] as String?);
+      if (gid != null && gid.isNotEmpty) {
+        await addMember(gid, swap.incoming.id);
+      }
+    }
     await db.insert('seat_swaps', {
       'session_id': sessionId,
       'after_hand': swap.afterHand,
@@ -2317,38 +2634,127 @@ DELETE FROM seat_swaps WHERE id = (
 
   Future<List<SessionSummary>> listSessions() async {
     final rows = await db.query('sessions', orderBy: 'started_at DESC');
+    if (rows.isEmpty) return [];
     final groups = {for (final g in await allGroups()) g.id: g.name};
-    final out = <SessionSummary>[];
-    for (final r in rows) {
-      final seats = await db.rawQuery(
-        '''
-SELECT p.name FROM seats s
+    final seatRows = await db.rawQuery('''
+SELECT s.session_id, s.player_id AS id, p.name
+FROM seats s
 INNER JOIN players p ON p.id = s.player_id
-WHERE s.session_id = ?
-UNION ALL
-SELECT p.name FROM seat_swaps w
+ORDER BY s.session_id, s.seat_index ASC
+''');
+    final swapRows = await db.rawQuery('''
+SELECT w.session_id, w.in_id AS id, p.name
+FROM seat_swaps w
 INNER JOIN players p ON p.id = w.in_id
-WHERE w.session_id = ?
-''',
-        [r['id'], r['id']],
-      );
-      out.add(
-        SessionSummary(
-          id: r['id'] as String,
-          title: r['title'] as String,
-          status: r['status'] as String,
-          startedAt: DateTime.fromMillisecondsSinceEpoch(
-            r['started_at'] as int,
-          ),
-          settledAt: r['settled_at'] == null
-              ? null
-              : DateTime.fromMillisecondsSinceEpoch(r['settled_at'] as int),
-          groupName: groups[r['group_id']],
-          playerNames: [for (final s in seats) s['name'] as String],
-        ),
-      );
+UNION ALL
+SELECT w.session_id, w.out_id AS id, p.name
+FROM seat_swaps w
+INNER JOIN players p ON p.id = w.out_id
+''');
+    final benchKvRows = await db.rawQuery('''
+SELECT key, value FROM kv WHERE key LIKE 'table_bench:%'
+''');
+    final seenBySession = <String, Set<String>>{};
+    final namesBySession = <String, List<String>>{};
+    for (final s in [...seatRows, ...swapRows]) {
+      final sid = s['session_id'] as String;
+      final pid = s['id'] as String;
+      final seen = seenBySession.putIfAbsent(sid, () => <String>{});
+      if (seen.add(pid)) {
+        namesBySession.putIfAbsent(sid, () => <String>[]).add(
+              s['name'] as String,
+            );
+      }
     }
-    return out;
+    for (final row in benchKvRows) {
+      final key = row['key'] as String? ?? '';
+      if (!key.startsWith('table_bench:')) continue;
+      final sid = key.substring('table_bench:'.length);
+      final raw = row['value'] as String?;
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final pid = item['id'] as String?;
+              final pname = (item['name'] as String?)?.trim();
+              if (pid != null &&
+                  pid.isNotEmpty &&
+                  pname != null &&
+                  pname.isNotEmpty) {
+                final seen = seenBySession.putIfAbsent(sid, () => <String>{});
+                if (seen.add(pid)) {
+                  namesBySession.putIfAbsent(sid, () => <String>[]).add(pname);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    final meId = await mePlayerId();
+    final myNetBySession = <String, int>{};
+    if (meId != null) {
+      final handNetRows = await db.rawQuery('''
+SELECT h.session_id, SUM(d.amount) AS total
+FROM hand_deltas d
+INNER JOIN hands h ON h.id = d.hand_id
+WHERE d.player_id = ?
+GROUP BY h.session_id
+''', [meId]);
+      for (final hr in handNetRows) {
+        final sid = hr['session_id'] as String;
+        final total = (hr['total'] as num?)?.toInt() ?? 0;
+        myNetBySession[sid] = (myNetBySession[sid] ?? 0) + total;
+      }
+      final extraRows = await db.query(
+        'extra_events',
+        columns: ['session_id', 'deltas_json'],
+      );
+      for (final er in extraRows) {
+        final sid = er['session_id'] as String;
+        final raw = er['deltas_json'] as String?;
+        if (raw == null || raw.isEmpty) continue;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) {
+            for (final item in decoded) {
+              if (item is Map && item['playerId'] == meId) {
+                final amt = (item['amount'] as num?)?.toInt() ?? 0;
+                myNetBySession[sid] = (myNetBySession[sid] ?? 0) + amt;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return [
+      for (final r in rows)
+        () {
+          final sid = r['id'] as String;
+          final seen = seenBySession[sid] ?? const <String>{};
+          final hasMe = meId != null &&
+              (seen.contains(meId) || myNetBySession.containsKey(sid));
+          return SessionSummary(
+            id: sid,
+            title: r['title'] as String,
+            status: r['status'] as String,
+            startedAt: DateTime.fromMillisecondsSinceEpoch(
+              r['started_at'] as int,
+            ),
+            settledAt: r['settled_at'] == null
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(r['settled_at'] as int),
+            mode: _modeOf(r['rules_json']),
+            groupId: r['group_id'] as String?,
+            groupName: groups[r['group_id']],
+            playerNames: namesBySession[sid] ?? const [],
+            playerIds: seen.toList(),
+            myNet: hasMe ? (myNetBySession[sid] ?? 0) : null,
+          );
+        }(),
+    ];
   }
 
   Future<void> settleSession(GameSession session, {DateTime? settledAt}) async {
@@ -2393,6 +2799,14 @@ WHERE w.session_id = ?
       where: 'id = ?',
       whereArgs: [session.id],
     );
+    final gidForMembers = session.groupId;
+    if (gidForMembers != null && gidForMembers.isNotEmpty) {
+      for (final p in session.participants) {
+        if (!isAutoPlaceholderPlayerName(p.name)) {
+          await addMember(gidForMembers, p.id);
+        }
+      }
+    }
     await saveJoinCode(session.id, null);
     await _markPending(session.id);
     session

@@ -68,8 +68,12 @@ class SessionSummary {
     required this.status,
     required this.startedAt,
     required this.playerNames,
+    this.playerIds = const [],
+    this.mode,
+    this.groupId,
     this.groupName,
     this.settledAt,
+    this.myNet,
   });
 
   final String id;
@@ -77,8 +81,12 @@ class SessionSummary {
   final String status;
   final DateTime startedAt;
   final DateTime? settledAt;
+  final GameMode? mode;
+  final String? groupId;
   final String? groupName;
   final List<String> playerNames;
+  final List<String> playerIds;
+  final num? myNet;
 }
 
 class LedgerRow {

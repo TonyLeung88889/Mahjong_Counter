@@ -29,8 +29,10 @@ List<RulesPreset> builtInRulesPresets() => [
 String rulesPresetLabel(RuleSet r) {
   if (r.isPoker) {
     final p = r.poker;
-    final modeLabel = p.mode == PokerMode.chips ? '有籌碼' : '無籌碼';
-    return '德州$modeLabel · ${p.smallBlind}/${p.bigBlind} · 買入\$${p.buyInMoney}';
+    if (p.mode == PokerMode.noChips) {
+      return '德州無籌碼 · ${p.smallBlind}/${p.bigBlind}';
+    }
+    return '德州有籌碼 · ${p.smallBlind}/${p.bigBlind} · 買入\$${p.buyInMoney}';
   }
   if (r.isPaoma) {
     return '跑馬仔 ${r.paoma.stakeLabel} · ${r.paoma.horses}馬';
@@ -173,28 +175,30 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
                         () => poker = poker.copyWith(mode: s.first),
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: chipsCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration:
-                                const InputDecoration(labelText: '買入籌碼'),
+                    if (poker.mode == PokerMode.chips) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: chipsCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration:
+                                  const InputDecoration(labelText: '買入籌碼'),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: buyInMoneyCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration:
-                                const InputDecoration(labelText: '買入 \$'),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: buyInMoneyCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration:
+                                  const InputDecoration(labelText: '買入 \$'),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -388,8 +392,12 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
                     name: '德州撲克',
                     mode: GameMode.poker,
                     poker: poker.copyWith(
-                      buyInChips: chips < 1 ? 1000 : chips,
-                      buyInMoney: money < 1 ? 100 : money,
+                      buyInChips: poker.mode == PokerMode.noChips
+                          ? 100
+                          : (chips < 1 ? 1000 : chips),
+                      buyInMoney: poker.mode == PokerMode.noChips
+                          ? 100
+                          : (money < 1 ? 100 : money),
                       smallBlind: sb < 0 ? 0 : sb,
                       bigBlind: bb < 1 ? 1 : bb,
                       ante: ante < 0 ? 0 : ante,
@@ -404,7 +412,7 @@ Future<(RuleSet?, bool)> showRulesPresetDialog(
                 } else {
                   rules = RuleSet(
                     name:
-                        chong == ChongMode.full ? '香港麻雀 · 全銃' : '香港麻雀 · 半銃',
+                        chong == ChongMode.full ? '清章 · 全銃' : '清章 · 半銃',
                     chongMode: chong,
                     selfDrawMultiplier: defaultSelfDrawMultiplier,
                     zimoRuleVersion: currentZimoRuleVersion,

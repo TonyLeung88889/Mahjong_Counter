@@ -145,6 +145,29 @@ void main() {
       final titleOk =
           await call('PUT', '/sessions/S1', body: same, token: host.$1);
       expect(titleOk.statusCode, 200);
+
+      // v1.0.66: 已找數場純改日期（startedAt / settledAt，包含 game 內日期）應放行；
+      // 取消找數（settledAt: null）或改銀碼仍必須鎖定（409 SESSION_LOCKED）。
+      const newStartedAt = 1700500000000;
+      const newSettledAt = 1700503600000;
+      final dateOnly = settledUpload([host.$2, amy.$2],
+          startedAt: newStartedAt, settledAt: newSettledAt);
+      final dateOk =
+          await call('PUT', '/sessions/S1', body: dateOnly, token: host.$1);
+      expect(dateOk.statusCode, 200);
+      final updatedSess =
+          await json(await call('GET', '/sessions/S1', token: host.$1));
+      expect(updatedSess['startedAt'], newStartedAt);
+      expect(updatedSess['settledAt'], newSettledAt);
+
+      final unsettle = settledUpload([host.$2, amy.$2],
+          startedAt: newStartedAt, settledAt: newSettledAt)
+        ..['settledAt'] = null
+        ..['live'] = true;
+      final unsettleBlocked =
+          await call('PUT', '/sessions/S1', body: unsettle, token: host.$1);
+      expect(unsettleBlocked.statusCode, 409);
+      expect((await json(unsettleBlocked))['code'], 'SESSION_LOCKED');
     });
 
     test('request → approve updates nets + audit; reject keeps ledger',

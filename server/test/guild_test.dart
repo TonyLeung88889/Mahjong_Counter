@@ -222,5 +222,111 @@ void main() {
           (await call('GET', '/me/groups/$gid/stats', token: tx)).statusCode,
           403);
     });
+
+    test('按年及按月（每年每月）正確分組累計', () async {
+      final (to, oid, tb, bid) = await guildFriends();
+
+      Future<void> putGame(
+        String sid,
+        DateTime hktTime,
+        int ownerNet,
+        int buddyNet,
+      ) async {
+        // hktTime 當作 UTC+8 本地時間轉回 UTC 毫秒
+        final ms = hktTime
+            .subtract(const Duration(hours: 8))
+            .millisecondsSinceEpoch;
+        final put = await call('PUT', '/sessions/$sid', body: {
+          'title': '公會局-$sid',
+          'groupName': '牌友公會',
+          'groupId': gid,
+          'startedAt': ms,
+          'settledAt': ms + 3600000,
+          'players': [
+            {'key': 'a', 'name': 'Owner', 'userId': oid, 'net': ownerNet},
+            {'key': 'b', 'name': 'Buddy', 'userId': bid, 'net': buddyNet},
+            {
+              'key': 'c',
+              'name': 'X',
+              'net': -(ownerNet + buddyNet),
+            },
+            {'key': 'd', 'name': 'Y', 'net': 0},
+          ],
+          'transfers': const [],
+        }, token: to);
+        expect(put.statusCode, 200, reason: await put.readAsString());
+      }
+
+      // 2025-11（1 場）
+      await putGame(
+        '44444444-4444-4444-8444-444444444401',
+        DateTime.utc(2025, 11, 20, 21, 0),
+        100,
+        -40,
+      );
+      // 2026-01（2 場）
+      await putGame(
+        '44444444-4444-4444-8444-444444444402',
+        DateTime.utc(2026, 1, 5, 22, 0),
+        -50,
+        80,
+      );
+      await putGame(
+        '44444444-4444-4444-8444-444444444403',
+        DateTime.utc(2026, 1, 18, 20, 0),
+        30,
+        -10,
+      );
+      // 2026-03（1 場）
+      await putGame(
+        '44444444-4444-4444-8444-444444444404',
+        DateTime.utc(2026, 3, 1, 0, 30), // HKT 3月1日凌晨（UTC 仲係 2月28日）
+        20,
+        -20,
+      );
+
+      final stats = await json(
+        await call('GET', '/me/groups/$gid/stats?tzOffset=480', token: tb),
+      );
+      expect(stats['games'], 4);
+
+      final byYear = (stats['byYear'] as List).cast<Map>();
+      expect(byYear.map((y) => y['year']), [2026, 2025]);
+      expect(byYear[0]['games'], 3);
+      final y2026Members = (byYear[0]['members'] as List).cast<Map>();
+      expect(
+        y2026Members.firstWhere((m) => m['id'] == oid)['net'],
+        0, // -50 + 30 + 20
+      );
+      expect(
+        y2026Members.firstWhere((m) => m['id'] == bid)['net'],
+        50, // 80 - 10 - 20
+      );
+      expect(byYear[1]['games'], 1);
+      final y2025Members = (byYear[1]['members'] as List).cast<Map>();
+      expect(y2025Members.firstWhere((m) => m['id'] == oid)['net'], 100);
+
+      final byMonth = (stats['byMonth'] as List).cast<Map>();
+      expect(byMonth.map((m) => m['key']), ['2026-03', '2026-01', '2025-11']);
+      expect(byMonth[0]['games'], 1);
+      expect(byMonth[1]['games'], 2);
+      final janMembers = (byMonth[1]['members'] as List).cast<Map>();
+      expect(janMembers.firstWhere((m) => m['id'] == oid)['net'], -20);
+      expect(janMembers.firstWhere((m) => m['id'] == bid)['net'], 70);
+
+      // 驗證未連結本機玩家（X、Y）亦包含喺統計內，令總和保持零和
+      int sumNets(List<Map> rows) =>
+          rows.fold<int>(0, (acc, r) => acc + (r['net'] as num).toInt());
+      final allMembers = (stats['members'] as List).cast<Map>();
+      final localX = allMembers.firstWhere((m) => m['displayName'] == 'X');
+      expect(localX['isLocal'], isTrue);
+      expect(sumNets(allMembers), 0);
+      for (final y in byYear) {
+        expect(sumNets((y['members'] as List).cast<Map>()), 0);
+      }
+      for (final m in byMonth) {
+        expect(sumNets((m['members'] as List).cast<Map>()), 0);
+      }
+    });
   });
 }

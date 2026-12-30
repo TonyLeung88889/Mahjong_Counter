@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:scoring/scoring.dart' show GameSession, Player, encodeSession;
 import '../poker/poker_state.dart';
 
+import '../data/day_session_repository.dart';
 import '../data/game_repository.dart';
 import '../data/models.dart';
 import '../roster/candidates.dart';
@@ -218,6 +219,7 @@ class SyncService {
 
       await syncGroups();
       await syncRulesPresets();
+      await syncDaySessions();
 
       final links = await repo.accountLinks();
       for (final entry in links.entries) {
@@ -508,6 +510,8 @@ class SyncService {
         iAmOwner: g['iAmOwner'] == true,
       );
     }
+    // 同步完成後自動合併同名重複圈子（例如本機先建立、雲端再拉落嚟嘅同名圈子）
+    await repo.deduplicateGroupsByName();
   }
 
   Future<void> syncRulesPresets() async {
@@ -568,6 +572,55 @@ class SyncService {
         updatedAt: (g['updatedAt'] as num?)?.toInt() ?? 0,
         deletedAt: (g['deletedAt'] as num?)?.toInt(),
       );
+    }
+  }
+
+  /// 推／拉全日局（合併全日後會永久儲存在伺服器並同步到同一帳號嘅其他裝置）。
+  Future<void> syncDaySessions() async {
+    if (api.me == null) return;
+    final dayRepo = DaySessionRepository(repo.appDb, repo);
+
+    for (final id in await dayRepo.daySessionTombstones()) {
+      try {
+        await api.deleteRemoteDaySession(id);
+        await dayRepo.clearDaySessionTombstone(id);
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+        await dayRepo.clearDaySessionTombstone(id);
+      }
+    }
+
+    for (final row in await dayRepo.dirtyDaySessions()) {
+      final id = row['id'] as String;
+      try {
+        final gameIds = await dayRepo.gameIdsOfDay(id);
+        final remote = await api.putDaySession(id, {
+          'title': row['title'],
+          'date': row['date'],
+          'groupId': row['group_id'],
+          'status': row['status'],
+          'playersJson': row['players_json'],
+          'hkRulesJson': row['hk_rules_json'],
+          'paomaRulesJson': row['paoma_rules_json'],
+          'pokerRulesJson': row['poker_rules_json'],
+          'enabledModesJson': row['enabled_modes_json'],
+          'gameIds': gameIds,
+          'createdAt': row['created_at'],
+          'settledAt': row['settled_at'],
+          'updatedAt': row['updated_at'],
+        });
+        await dayRepo.markDaySessionSynced(
+          id,
+          updatedAt: (remote['updatedAt'] as num?)?.toInt(),
+        );
+      } on ApiException catch (e) {
+        if (e.isOffline || e.isPremiumRequired || e.isEmailUnverified) rethrow;
+      }
+    }
+
+    final remote = await api.listDaySessions();
+    for (final g in remote) {
+      await dayRepo.applyRemoteDaySession(g);
     }
   }
 
@@ -731,7 +784,11 @@ class MyRecords {
 }
 
 /// 本機已找數牌局 + （有登入同網絡時）伺服器上我份嘅牌局，同 id 以本機為準。
-Future<MyRecords> loadMyRecords(GameRepository repo, ApiClient api) async {
+Future<MyRecords> loadMyRecords(
+  GameRepository repo,
+  ApiClient api, {
+  bool includeRemote = true,
+}) async {
   final me = api.me;
   final meId = me != null
       ? await repo.ensureMePlayer(
@@ -740,8 +797,9 @@ Future<MyRecords> loadMyRecords(GameRepository repo, ApiClient api) async {
         )
       : await repo.mePlayerId();
   final local = await repo.settledRecords();
-  final remote = await SyncService(repo, api).remoteRecords();
-  final merged = mergeRecords(local, remote);
+  final remote =
+      includeRemote ? await SyncService(repo, api).remoteRecords() : const <SessionRecord>[];
+  final merged = includeRemote ? mergeRecords(local, remote) : local;
   return MyRecords(
     meId: meId,
     records: merged,

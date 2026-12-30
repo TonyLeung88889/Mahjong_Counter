@@ -31,6 +31,9 @@ class PlayStyleStats {
     required this.dealerHands,
     required this.dealerWins,
     required this.recentPlacements,
+    this.styleAttackOverride,
+    this.styleDefenseOverride,
+    this.styleSourceNote,
   });
 
   final int games;
@@ -63,6 +66,11 @@ class PlayStyleStats {
   /// 最近走势（新→舊最多 5 場名次；1 = 一位）。
   final List<int> recentPlacements;
 
+  /// 若併入 AI 訓練打法風格，只覆寫攻防分數與風格稱號，唔影響一位率／二位率／勝率／賺蝕／場數／走势。
+  final double? styleAttackOverride;
+  final double? styleDefenseOverride;
+  final String? styleSourceNote;
+
   double get firstRate => games == 0 ? 0 : firsts / games;
   double get secondRate => games == 0 ? 0 : seconds / games;
   double get winRate => games == 0 ? 0 : wins / games;
@@ -91,34 +99,51 @@ class PlayStyleStats {
     return dealerWins / dealerHands;
   }
 
-  /// 攻擊 0–1：勝率＋自摸傾向＋平均贏。冇場就 0。
-  double get attack {
+  /// 日常局攻擊 0–1：勝率＋平滑自摸傾向＋平均贏。冇場就 0。
+  /// 使用貝氏先驗平滑細樣本（例如只打過 1 鋪即自摸），避免單一新局導致風格劇變。
+  double get dailyAttack {
     if (games == 0) return 0;
-    final zr = zimoRate ?? 0.35;
+    const priorHu = 12.0;
+    final zr = (zimo + 0.35 * priorHu) / (hu + priorHu);
     final aw = avgWin;
     final awNorm = aw == null ? 0.4 : (aw / 200).clamp(0.0, 1.0);
-    return (winRate * 0.45 + zr * 0.35 + awNorm * 0.2).clamp(0.0, 1.0);
+    final raw = (winRate * 0.45 + zr * 0.35 + awNorm * 0.2).clamp(0.0, 1.0);
+    final w = games / (games + 4.0);
+    return (0.50 * (1 - w) + raw * w).clamp(0.0, 1.0);
   }
 
-  /// 防守 0–1：低出銃＋高一位＋少輸。冇場就 0。
-  double get defense {
+  /// 日常局防守 0–1：平滑低出銃＋高一位＋少輸。冇場就 0。
+  double get dailyDefense {
     if (games == 0) return 0;
-    final cr = chongRate;
-    final lowChong = cr == null ? 0.5 : (1.0 - (cr * 4).clamp(0.0, 1.0));
+    const priorHands = 20.0;
+    final smoothedChong = (chong + 0.125 * priorHands) / (handCount + priorHands);
+    final lowChong = (1.0 - (smoothedChong * 4).clamp(0.0, 1.0));
     final lossRate = losses / games;
-    return (lowChong * 0.45 + firstRate * 0.35 + (1 - lossRate) * 0.2)
+    final raw = (lowChong * 0.45 + firstRate * 0.35 + (1 - lossRate) * 0.2)
         .clamp(0.0, 1.0);
+    final w = games / (games + 4.0);
+    return (0.50 * (1 - w) + raw * w).clamp(0.0, 1.0);
   }
+
+  /// 攻擊 0–1（若有併入 AI 訓練打法風格則採用加權後數值）。
+  double get attack => (styleAttackOverride ?? dailyAttack).clamp(0.0, 1.0);
+
+  /// 防守 0–1（若有併入 AI 訓練打法風格則採用加權後數值）。
+  double get defense => (styleDefenseOverride ?? dailyDefense).clamp(0.0, 1.0);
+
+  bool get hasStyleData =>
+      games > 0 ||
+      (styleAttackOverride != null && styleDefenseOverride != null);
 
   /// 雀魂風標籤。
   String get styleLabel {
     final a = attack;
     final d = defense;
-    if (games == 0) return '未有戰績';
+    if (!hasStyleData) return '未有戰績';
     if (a >= 0.62 && a - d >= 0.12) return '超攻擊型';
     if (d >= 0.62 && d - a >= 0.12) return '超防守型';
-    if (a >= 0.55 && a >= d) return '攻擊型';
-    if (d >= 0.55 && d > a) return '防守型';
+    if (a >= 0.55 && a - d >= 0.04) return '攻擊型';
+    if (d >= 0.55 && d - a >= 0.04) return '防守型';
     return '均衡型';
   }
 }

@@ -256,8 +256,18 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       outcome =
           await SyncService(repo, api).syncDetailed().timeout(attemptTimeout);
-    } catch (_) {
-      outcome = const SyncOutcome(uploaded: 0, offline: true);
+    } on TimeoutException {
+      outcome = const SyncOutcome(
+        uploaded: 0,
+        offline: true,
+        errorMessage: '同步逾時，請檢查網絡或伺服器狀態',
+      );
+    } catch (e) {
+      outcome = SyncOutcome(
+        uploaded: 0,
+        offline: true,
+        errorMessage: '同步異常：$e',
+      );
     }
     pending = await _safeCount();
     liveConflicts = outcome.liveConflicts;

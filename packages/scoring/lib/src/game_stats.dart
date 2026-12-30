@@ -93,7 +93,11 @@ GameStats computeGameStats(GameSession s) {
       bump(net, d.playerId, d.amount);
     }
   }
-  final incoming = {for (final w in s.swaps) w.incoming.id};
+  final initialIds = {for (final p in s.initialPlayers) p.id};
+  final incoming = {
+    for (final w in s.swaps)
+      if (!initialIds.contains(w.incoming.id)) w.incoming.id,
+  };
   final departed = {for (final p in s.departed) p.id};
   return GameStats(
     hands: s.hands.length,

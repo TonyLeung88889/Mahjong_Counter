@@ -35,6 +35,8 @@ part 'routes/email_routes.dart';
 part 'routes/identity_routes.dart';
 part 'routes/group_routes.dart';
 part 'routes/rules_preset_routes.dart';
+part 'routes/day_session_routes.dart';
+part 'routes/trainer_routes.dart';
 part 'routes/correction_routes.dart';
 part 'routes/push_routes.dart';
 
@@ -152,8 +154,18 @@ class Api {
   final AppStoreClient appStore;
   final EntitlementRepository entitlements;
 
-  /// false = 所有網上功能免費（自己架伺服器、舊版相容）。
+  /// false = 所有網上功能免費（自己架伺服器、舊版相容）；作為資料庫未設定時嘅預設值。
   final bool requirePremium;
+
+  /// 實際生效嘅 Premium 要求：資料庫設定優先（由管理後台一鍵開關，重啟保留），
+  /// 未設定過就跟啟動參數／環境變數 [requirePremium]。
+  bool get isPremiumRequired {
+    final rows = db.select(
+      "SELECT value FROM server_settings WHERE key = 'require_premium'",
+    );
+    if (rows.isEmpty) return requirePremium;
+    return rows.first['value'] == 'true';
+  }
 
   /// 測試帳號（用戶名）：唔使訂閱都當 Premium。只由伺服器環境變數設定。
   final Set<String> premiumTestUsers;
@@ -226,6 +238,12 @@ class Api {
       ..get('/me/rules-presets', online(_listRulesPresets))
       ..put('/me/rules-presets/<id>', online(_putRulesPreset))
       ..delete('/me/rules-presets/<id>', online(_deleteRulesPreset))
+      ..get('/me/day-sessions', online(_listDaySessions))
+      ..put('/me/day-sessions/<id>', online(_putDaySession))
+      ..delete('/me/day-sessions/<id>', online(_deleteDaySession))
+      ..get('/me/trainer-sessions', online(_listTrainerSessions))
+      ..put('/me/trainer-sessions/<id>', online(_putTrainerSession))
+      ..delete('/me/trainer-sessions/<id>', online(_deleteTrainerSession))
       ..post('/users/<id>/block', online(_block))
       ..delete('/users/<id>/block', online(_unblock))
       ..post('/me/avatar', online(_uploadAvatar))
@@ -1623,10 +1641,12 @@ VALUES (?, ?, 'accepted', ?)
         );
       }
       final allowed = _pokerPlayerOwnedBy(
-        payloadRaw,
-        userId,
-        playerId,
-      );
+            payloadRaw,
+            userId,
+            playerId,
+          ) ||
+          (ownerId == userId &&
+              !_pokerPlayerHasLinkedAccount(payloadRaw, playerId));
       if (!allowed) {
         return _json(
           {'error': '唔可以代操作', 'code': 'NOT_YOUR_ACTION'},
@@ -1880,7 +1900,7 @@ VALUES (?, ?, 'accepted', ?)
             (a['buttonIndex'] as num?)?.toInt() ??
             0;
         if (button < 0 || button >= n) button = 0;
-        final sb = nextActive(button);
+        final sb = n == 2 ? button : nextActive(button);
         final bb = nextActive(sb);
         var last = bb;
         final straddles = a['straddle_seats'] ?? a['straddleSeats'];
@@ -2006,6 +2026,36 @@ VALUES (?, ?, 'accepted', ?)
                   p['user_id'])
               ?.toString();
           if (acc == userId) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// 檢查德州撲克指定座位有冇連結到任何雲端帳號；冇連結即屬本機／訪客座位，容許枱主代操作。
+  bool _pokerPlayerHasLinkedAccount(String? payload, String playerId) {
+    if (payload == null || payload.isEmpty) return false;
+    try {
+      final j = jsonDecode(payload) as Map<String, dynamic>;
+      final game = j['game'] is Map
+          ? Map<String, dynamic>.from(j['game'] as Map)
+          : null;
+      final lists = <List<dynamic>>[
+        if (game != null) (game['players'] as List? ?? const []),
+        (j['players'] as List? ?? const []),
+      ];
+      for (final players in lists) {
+        for (final p in players) {
+          if (p is! Map) continue;
+          final id = (p['id'] ?? p['playerId'] ?? p['key'])?.toString();
+          if (id != playerId) continue;
+          final acc = (p['accountId'] ??
+                  p['account_id'] ??
+                  p['userId'] ??
+                  p['user_id'])
+              ?.toString()
+              .trim();
+          if (acc != null && acc.isNotEmpty) return true;
         }
       }
     } catch (_) {}

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:scoring/scoring.dart';
 
 import '../data/game_repository.dart';
 import '../net/api_client.dart';
@@ -37,6 +38,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
   bool _loading = true;
   final _friendQuery = TextEditingController();
   List<FriendSuggestion> _suggestions = const [];
+  List<Player> _unlinkedPlayers = const [];
+  bool _linkingLocal = false;
 
   @override
   void initState() {
@@ -57,6 +60,22 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Future<void> _reload() async {
+    // 先載本機未連結玩家，即刻顯示頁面（包含我的圈子）唔使白等雲端。
+    final players = await widget.repo.allPlayers();
+    final links = await widget.repo.accountLinks();
+    final unlinked = [
+      for (final p in players)
+        if (!links.containsKey(p.id) &&
+            !isAutoPlaceholderPlayerName(p.name))
+          p,
+    ];
+    if (mounted && _loading) {
+      setState(() {
+        _unlinkedPlayers = unlinked;
+        _loading = false;
+      });
+    }
+
     FriendLists? lists;
     var suggestions = const <FriendSuggestion>[];
     String? err;
@@ -70,9 +89,11 @@ class _FriendsScreenState extends State<FriendsScreen> {
       }(),
       () async {
         try {
-          suggestions = await widget.api.suggestions(limit: 8);
-        } on ApiException {
-          // Premium／離線：唔顯示推介
+          suggestions = await widget.api
+              .suggestions(limit: 8)
+              .timeout(const Duration(seconds: 4));
+        } catch (_) {
+          // Premium／離線／慢回應：唔阻住好友頁
         }
       }(),
     ]);
@@ -80,9 +101,73 @@ class _FriendsScreenState extends State<FriendsScreen> {
     setState(() {
       _lists = lists ?? _lists;
       _suggestions = suggestions;
+      _unlinkedPlayers = unlinked;
       _loading = false;
       _error = lists == null ? err : null;
     });
+  }
+
+  bool _localMatches(Player p, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return p.name.toLowerCase().contains(q);
+  }
+
+  Future<void> _linkLocalPlayer(Player local) async {
+    final me = widget.api.me;
+    if (me == null || _linkingLocal) return;
+    final friends = _lists?.friends ?? const <RemoteUser>[];
+    final options = <({String id, String displayName, String subtitle})>[
+      (
+        id: me.id,
+        displayName: me.displayName,
+        subtitle: '我自己 · @${me.username}',
+      ),
+      for (final f in friends)
+        if (f.id != me.id)
+          (id: f.id, displayName: f.displayName, subtitle: '@${f.username}'),
+    ];
+    final picked = await showModalBottomSheet<
+        ({String id, String displayName, String subtitle})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => _LinkAccountSheet(
+        localName: local.name,
+        options: options,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _linkingLocal = true);
+    try {
+      await widget.repo.linkAccount(
+        local.id,
+        picked.id,
+        displayName: picked.displayName,
+      );
+      if (picked.id == me.id) {
+        final mePid = await widget.repo.playerForAccount(me.id);
+        if (mePid != null) await widget.repo.setMePlayerId(mePid);
+      }
+      final outcome = await SyncService(widget.repo, widget.api).syncDetailed();
+      if (!mounted) return;
+      final String msg;
+      if (outcome.offline) {
+        msg = '已將「${local.name}」連結到 ${picked.displayName}，有網時會自動同步過往牌局';
+      } else if (outcome.premiumRequired) {
+        msg = '已連結「${local.name}」（需要 Premium 先可同步雲端紀錄）';
+      } else if (outcome.emailUnverified) {
+        msg = '已連結「${local.name}」（請先驗證電郵再同步）';
+      } else if (outcome.errorMessage != null) {
+        msg = '已連結「${local.name}」，但同步未完成：${outcome.errorMessage}';
+      } else {
+        msg = '已將「${local.name}」連結到 ${picked.displayName}，過往牌局已同步到對方帳號';
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await _reload();
+    } finally {
+      if (mounted) setState(() => _linkingLocal = false);
+    }
   }
 
   bool _friendMatches(RemoteUser u, String query) {
@@ -200,23 +285,38 @@ class _FriendsScreenState extends State<FriendsScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              key: widget.initialShowIncoming
-                  ? const Key('friends-incoming-deeplink')
-                  : null,
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-              children: [
-                if (!widget.initialShowIncoming)
-                  FriendGroupsPanel(repo: widget.repo, api: widget.api),
-                const SizedBox(height: 16),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      _error!,
-                      style: const TextStyle(color: AppColors.lacquer),
+          : RefreshIndicator(
+              onRefresh: _reload,
+              child: ListView(
+                key: widget.initialShowIncoming
+                    ? const Key('friends-incoming-deeplink')
+                    : null,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                children: [
+                  if (!widget.initialShowIncoming)
+                    FriendGroupsPanel(repo: widget.repo, api: widget.api),
+                  const SizedBox(height: 16),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _error!,
+                              style: const TextStyle(color: AppColors.lacquer),
+                            ),
+                          ),
+                          TextButton.icon(
+                            key: const Key('friends-retry'),
+                            onPressed: _reload,
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: const Text('重試'),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
                 if (lists != null && lists.incoming.isNotEmpty)
                   PaperCard(
                     key: const Key('friend-incoming'),
@@ -324,6 +424,51 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     ),
                   ),
                 ],
+                if (_unlinkedPlayers
+                    .where((p) => _localMatches(p, _friendQuery.text))
+                    .isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Text(
+                    '未連結帳號嘅本機牌友',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 2),
+                  const Text(
+                    '匯入 CSV 或離線記分建立嘅牌友，手動連結帳號後過往紀錄會自動同步俾對方。',
+                    style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final p in _unlinkedPlayers)
+                    if (_localMatches(p, _friendQuery.text))
+                      ListTile(
+                        key: ValueKey('unlinked-local-${p.id}'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: PlayerAvatar(name: p.name, size: 40),
+                        title: Text(p.name),
+                        subtitle: const Text('本機玩家 · 未連結帳號'),
+                        trailing: FilledButton.tonalIcon(
+                          onPressed: _linkingLocal || widget.api.me == null
+                              ? null
+                              : () => _linkLocalPlayer(p),
+                          icon: const Icon(Icons.link, size: 16),
+                          label: const Text('連結帳號'),
+                        ),
+                        onTap: () => Navigator.of(context)
+                            .push(
+                              MaterialPageRoute(
+                                builder: (_) => FriendProfileScreen(
+                                  repo: widget.repo,
+                                  api: widget.api,
+                                  otherId: p.id,
+                                  name: p.name,
+                                ),
+                              ),
+                            )
+                            .then((_) {
+                          if (mounted) _reload();
+                        }),
+                      ),
+                ],
                 const SizedBox(height: 12),
                 const Text(
                   '已是好友',
@@ -377,8 +522,105 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         title: Text(u.displayName),
                         subtitle: Text('@${u.username}'),
                       ),
-              ],
+                ],
+              ),
             ),
+    );
+  }
+}
+
+class _LinkAccountSheet extends StatefulWidget {
+  const _LinkAccountSheet({
+    required this.localName,
+    required this.options,
+  });
+
+  final String localName;
+  final List<({String id, String displayName, String subtitle})> options;
+
+  @override
+  State<_LinkAccountSheet> createState() => _LinkAccountSheetState();
+}
+
+class _LinkAccountSheetState extends State<_LinkAccountSheet> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final filtered = [
+      for (final o in widget.options)
+        if (q.isEmpty ||
+            o.displayName.toLowerCase().contains(q) ||
+            o.subtitle.toLowerCase().contains(q))
+          o,
+    ];
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          0,
+          20,
+          20 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '將「${widget.localName}」連結到帳號',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              '揀對應帳號（自己或好友），過往牌局與對帳會合併並同步俾對方。',
+              style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _query,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                hintText: '搜尋名稱或 @帳號',
+                prefixIcon: Icon(Icons.search),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+              ),
+              child: filtered.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('搵唔到符合嘅帳號（請先加對方為好友）'),
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: filtered.length,
+                      itemBuilder: (ctx, i) {
+                        final o = filtered[i];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: PlayerAvatar(name: o.displayName, size: 36),
+                          title: Text(o.displayName),
+                          subtitle: Text(o.subtitle),
+                          trailing: const Icon(Icons.link, size: 18),
+                          onTap: () => Navigator.pop(ctx, o),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -68,9 +68,13 @@ void main() {
       expect(find.text('阿明'), findsNothing);
       expect(find.text('公司十蚊'), findsOneWidget);
 
-      await tester.tap(find.textContaining('跑馬仔').first);
+      final paomaPreset = find.textContaining('跑馬仔').first;
+      await tester.ensureVisible(paomaPreset);
+      await tester.pumpAndSettle();
+      await tester.tap(paomaPreset);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('公司十蚊'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('公司十蚊'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

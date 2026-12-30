@@ -275,6 +275,10 @@ Future<bool> setPremiumFlow(
     case PremiumChoice.date:
       final d = await showDatePicker(
         context: context,
+        helpText: '選擇日期',
+        cancelText: '取消',
+        confirmText: '確定',
+        fieldLabelText: '日期',
         firstDate: now.add(const Duration(days: 1)),
         lastDate: DateTime(now.year + 10),
         initialDate: now.add(const Duration(days: 30)),

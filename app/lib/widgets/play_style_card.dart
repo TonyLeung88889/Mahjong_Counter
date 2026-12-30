@@ -54,6 +54,17 @@ class PlayStyleCard extends StatelessWidget {
               ),
             ],
           ),
+          if (stats.styleSourceNote != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              stats.styleSourceNote!,
+              key: const Key('play-style-source-note'),
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: Color(0x991C140E),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           _Bars(attack: stats.attack, defense: stats.defense),
           const SizedBox(height: 12),
@@ -67,11 +78,15 @@ class PlayStyleCard extends StatelessWidget {
               _StatChip('賺蝕', signedMoney(stats.net)),
               _StatChip(
                 '平均贏',
-                stats.avgWin == null ? '—' : signedMoney(stats.avgWin!),
+                stats.avgWin == null
+                    ? '—'
+                    : signedMoney((stats.avgWin! * 10).round() / 10.0),
               ),
               _StatChip(
                 '平均輸',
-                stats.avgLoss == null ? '—' : signedMoney(stats.avgLoss!),
+                stats.avgLoss == null
+                    ? '—'
+                    : signedMoney((stats.avgLoss! * 10).round() / 10.0),
               ),
               if (!isPoker) ...[
                 _StatChip(
@@ -192,12 +207,12 @@ class _Trend extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.gold.withValues(alpha: 0.65)),
           ),
-          padding: const EdgeInsets.fromLTRB(4, 12, 12, 10),
+          padding: const EdgeInsets.fromLTRB(6, 14, 12, 14),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(
-                width: 36,
+                width: 40,
                 child: LayoutBuilder(
                   builder: (context, c) {
                     const labels = ['1位', '2位', '3位', '4位'];

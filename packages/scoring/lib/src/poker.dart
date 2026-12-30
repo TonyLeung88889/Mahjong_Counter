@@ -70,7 +70,7 @@ class PokerConfig {
   int get chipsPerBuyIn => buyInChips;
   int get buyInMoney => buyInMoneyCents ~/ 100;
   PokerMode get track => mode;
-  int chipsToMoney(int chips) => chipsToMoneyCents(chips) ~/ 100;
+  int chipsToMoney(int chips) => (chipsToMoneyCents(chips) / 100).round();
   int moneyToChips(int money) => moneyCentsToChips(money * 100);
 
   /// money_per_chip in cents per chip.

@@ -24,6 +24,7 @@ class PokerSetupScreen extends StatefulWidget {
 }
 
 class _PokerSetupScreenState extends State<PokerSetupScreen> {
+  static String? _draftTitle;
   final _title = TextEditingController(text: '德州');
   final _chips = TextEditingController(text: '1000');
   final _buyIn = TextEditingController(text: '100');
@@ -45,6 +46,9 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
   @override
   void initState() {
     super.initState();
+    if (_draftTitle != null && _draftTitle!.trim().isNotEmpty) {
+      _title.text = _draftTitle!;
+    }
     _boot();
   }
 
@@ -130,8 +134,12 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
         mode: GameMode.poker,
         poker: PokerRules(
           track: _track,
-          chipsPerBuyIn: chips <= 0 ? 1000 : chips,
-          buyInMoney: money <= 0 ? 100 : money,
+          chipsPerBuyIn: _track == PokerMode.noChips
+              ? 100
+              : (chips <= 0 ? 1000 : chips),
+          buyInMoney: _track == PokerMode.noChips
+              ? 100
+              : (money <= 0 ? 100 : money),
           smallBlind: sb < 0 ? 0 : sb,
           bigBlind: safeBb,
           ante: effectiveAnte,
@@ -148,13 +156,14 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
         rules: rules,
         groupId: _groupId,
       );
+      _draftTitle = null;
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => GameScope(
+          builder: (tableCtx) => GameScope(
             controller: GameController(session, widget.repo, api: widget.api),
             child: PokerTableScreen(
-              onExit: () => Navigator.of(context).pop(),
+              onExit: () => Navigator.of(tableCtx).maybePop(),
             ),
           ),
         ),
@@ -178,6 +187,7 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
         children: [
           TextField(
             controller: _title,
+            onChanged: (v) => _draftTitle = v,
             decoration: const InputDecoration(labelText: '牌局名'),
           ),
           const SizedBox(height: 12),
@@ -189,34 +199,36 @@ class _PokerSetupScreenState extends State<PokerSetupScreen> {
             selected: {_track},
             onSelectionChanged: (s) => setState(() => _track = s.first),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _chips,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
-                    labelText: '買入籌碼',
-                    helperText: '起始＝1 份買入',
+          if (_track == PokerMode.chips) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _chips,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: '買入籌碼',
+                      helperText: '起始＝1 份買入',
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _buyIn,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
-                    labelText: '買入金額 \$',
-                    helperText: '換算比率',
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _buyIn,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: '買入金額 \$',
+                      helperText: '換算比率',
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [

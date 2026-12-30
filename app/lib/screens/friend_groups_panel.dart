@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -64,6 +65,17 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
   }
 
   Future<void> _reload() async {
+    await widget.repo.deduplicateGroupsByName();
+    if (_roster == null) {
+      final local = await _loader.loadLocalOnly(checkBusy: false);
+      if (!mounted) return;
+      setState(() {
+        _roster = local;
+        if (_filter != null && !local.groups.any((g) => g.id == _filter)) {
+          _filter = null;
+        }
+      });
+    }
     final r = await _loader.loadAll(checkBusy: false);
     if (!mounted) return;
     setState(() {
@@ -143,6 +155,118 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
     );
     if (ok != true) return;
     await widget.repo.deleteGroup(g.id);
+    await _reload();
+  }
+
+  /// 將本機／匯入圈子遷移合併到另一個現有圈子並刪除原圈子。
+  Future<void> _migrateGroup(SavedGroup source) async {
+    final roster = _roster;
+    if (roster == null || !source.iAmOwner) return;
+    final targets = [
+      for (final g in roster.groups)
+        if (g.id != source.id) g,
+    ];
+    if (targets.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未有其他圈子可以連結')),
+      );
+      return;
+    }
+    final target = await showModalBottomSheet<SavedGroup>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '將「${source.name}」連結／合併至…',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                '揀目標圈子後，原圈子所有牌局、成員同對帳會移去目標圈子，原圈子會被刪除並自動同步。',
+                style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.45,
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final g in targets)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: PlayerAvatar(
+                          name: g.name,
+                          bytes: _groupIcons[g.id],
+                          size: 36,
+                        ),
+                        title: Text(g.name),
+                        subtitle: Text(
+                          g.iAmOwner
+                              ? '擁有者 · ${math.max(g.memberCount, 1)} 人'
+                              : '成員 · ${math.max(g.memberCount, 1)} 人',
+                        ),
+                        trailing: const Icon(Icons.merge_type, size: 18),
+                        onTap: () => Navigator.pop(ctx, g),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (target == null || !mounted) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('確認合併圈子？'),
+        content: Text(
+          '會將「${source.name}」嘅所有牌局、成員同對帳移至「${target.name}」，並刪除「${source.name}」。此操作無法復原。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('確認合併'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    final moved = await widget.repo.mergeGroupInto(
+      fromGroupId: source.id,
+      intoGroupId: target.id,
+    );
+    _filter = target.id;
+    SyncOutcome? outcome;
+    if (widget.api.me != null) {
+      outcome = await SyncService(widget.repo, widget.api).syncDetailed();
+    }
+    if (!mounted) return;
+    final String msg;
+    if (outcome == null || outcome.skipped) {
+      msg = '已將「${source.name}」($moved 場) 合併至「${target.name}」並刪除原圈子';
+    } else if (outcome.offline) {
+      msg = '已合併至「${target.name}」($moved 場)，有網時會自動同步';
+    } else if (outcome.errorMessage != null) {
+      msg = '已合併至「${target.name}」($moved 場)，但同步未完成：${outcome.errorMessage}';
+    } else {
+      msg = '已將「${source.name}」($moved 場) 合併至「${target.name}」並同步雲端';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     await _reload();
   }
 
@@ -749,7 +873,7 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${selected.name} · ${list.length} 人',
+                          '${selected.name} · ${math.max(roster.candidates.where((c) => !c.self && roster.groupsOf(c).contains(selected.id)).length + 1, selected.memberCount)} 人',
                           style: const TextStyle(
                             fontWeight: FontWeight.w800,
                             fontSize: 15,
@@ -814,6 +938,12 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
                     label: '改圖示',
                     onPressed: () => _changeIcon(selected),
                   ),
+                  if (roster.groups.length > 1)
+                    _GuildAction(
+                      icon: Icons.merge_type,
+                      label: '連結圈子',
+                      onPressed: () => _migrateGroup(selected),
+                    ),
                   _GuildAction(
                     icon: Icons.edit_outlined,
                     label: '改名',
@@ -829,9 +959,13 @@ class _FriendGroupsPanelState extends State<FriendGroupsPanel> {
             ),
           ],
           if (list.isEmpty && matchedGroups.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text('冇符合嘅牌友或分類'),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                selected != null && q.isEmpty
+                    ? '呢個圈子仲未有其他牌友，撳上面「加人」拉朋友入嚟一齊記分！'
+                    : '冇符合嘅牌友或分類',
+              ),
             ),
           for (final c in list)
             ListTile(

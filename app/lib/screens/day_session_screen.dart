@@ -285,7 +285,7 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    '點兩個座位即可互換，準確追蹤每鋪上家勝率。',
+                    '拖拉或點兩個座位即可互換，準確追蹤每鋪上家勝率。',
                     style: TextStyle(fontSize: 12),
                   ),
                   const SizedBox(height: 12),
@@ -306,13 +306,34 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                         }
                       });
                     },
+                    onSwapSeats: (from, to) {
+                      setDlg(() {
+                        final tmp = order[from];
+                        order[from] = order[to];
+                        order[to] = tmp;
+                        selectedIdx = null;
+                      });
+                    },
+                    onDropExternal: (seatIdx, data) {
+                      if (data is Player) {
+                        final bIdx = bench.indexWhere((p) => p.id == data.id);
+                        if (bIdx >= 0) {
+                          setDlg(() {
+                            final out = order[seatIdx];
+                            order[seatIdx] = bench[bIdx];
+                            bench[bIdx] = out;
+                            selectedIdx = null;
+                          });
+                        }
+                      }
+                    },
                   ),
                   if (bench.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     const Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '候補牌友（先點一個座位再點候補替換）',
+                        '候補牌友（拖拉到座位，或先點座位再點候補替換）',
                         style: TextStyle(fontSize: 11),
                       ),
                     ),
@@ -322,18 +343,36 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                       runSpacing: 6,
                       children: [
                         for (var b = 0; b < bench.length; b++)
-                          ActionChip(
-                            label: Text(bench[b].name),
-                            onPressed: selectedIdx == null
-                                ? null
-                                : () {
-                                    setDlg(() {
-                                      final out = order[selectedIdx!];
-                                      order[selectedIdx!] = bench[b];
-                                      bench[b] = out;
-                                      selectedIdx = null;
-                                    });
-                                  },
+                          Draggable<Player>(
+                            data: bench[b],
+                            feedback: Material(
+                              elevation: 6,
+                              borderRadius: BorderRadius.circular(16),
+                              color: Colors.transparent,
+                              child: Chip(
+                                label: Text(
+                                  bench[b].name,
+                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ),
+                            childWhenDragging: Opacity(
+                              opacity: 0.35,
+                              child: Chip(label: Text(bench[b].name)),
+                            ),
+                            child: ActionChip(
+                              label: Text(bench[b].name),
+                              onPressed: selectedIdx == null
+                                  ? null
+                                  : () {
+                                      setDlg(() {
+                                        final out = order[selectedIdx!];
+                                        order[selectedIdx!] = bench[b];
+                                        bench[b] = out;
+                                        selectedIdx = null;
+                                      });
+                                    },
+                            ),
                           ),
                       ],
                     ),
@@ -446,7 +485,6 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
                       autofocus: suggestions.isEmpty,
                       decoration: const InputDecoration(
                         labelText: '新牌友名稱',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       onChanged: (v) {
@@ -769,6 +807,38 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
     Navigator.of(context).pop();
   }
 
+  Future<void> _editDayDate() async {
+    final day = _day;
+    if (day == null || _busy) return;
+    final initial = DaySessionRepository.parseDate(day.date);
+    final picked = await showDatePicker(
+      context: context,
+      helpText: '選擇日期',
+      cancelText: '取消',
+      confirmText: '確定',
+      fieldLabelText: '日期',
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null || !mounted) return;
+    final formatted =
+        '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    if (formatted == day.date) return;
+    setState(() => _busy = true);
+    try {
+      await widget.dayRepo.updateDate(day.id, formatted);
+      _kickSync();
+      await _reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已更新全日局日期為 $formatted（已同步更新所有場次日期）')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _settleDay() async {
     final day = _day;
     if (day == null || day.isSettled || _busy) return;
@@ -844,6 +914,13 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            ActionChip(
+              key: const Key('day-date-chip'),
+              avatar: const Icon(Icons.calendar_today, size: 15),
+              label: Text('${day.date} · 改日期'),
+              visualDensity: VisualDensity.compact,
+              onPressed: _editDayDate,
+            ),
             if (_groupName != null)
               Chip(
                 avatar: const Icon(Icons.groups_outlined, size: 16),
@@ -978,7 +1055,7 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '全日總榜（${day.games.length} 場 · ${day.totalHands} 鋪）',
+                  '全日總榜（${day.games.length} 場 · ${day.totalHands} 鋪${day.games.any((g) => g.hands.isEmpty) ? '，補錄不計鋪' : ''}）',
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -1077,7 +1154,7 @@ class _DaySessionScreenState extends State<DaySessionScreen> {
           const Card(
             child: Padding(
               padding: EdgeInsets.all(16),
-              child: Text('未有場次，請喺上方揀玩法開枱。'),
+              child: Text('未有場次，請喺上方揀玩法開枱或直接補錄結果。'),
             ),
           )
         else

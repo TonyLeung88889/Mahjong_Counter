@@ -16,6 +16,7 @@ import '../widgets/avatar.dart';
 import '../widgets/legal_notice.dart';
 import '../widgets/player_picker.dart';
 import '../widgets/rules_preset_picker.dart';
+import '../widgets/ui.dart';
 import 'day_session_screen.dart';
 import 'friends_screen.dart';
 import 'login_screen.dart';
@@ -30,18 +31,23 @@ class DaySessionSetupScreen extends StatefulWidget {
     required this.dayRepo,
     required this.gameRepo,
     this.api,
+    this.initialGroupId,
   });
 
   final DaySessionRepository dayRepo;
   final GameRepository gameRepo;
   final ApiClient? api;
+  final String? initialGroupId;
 
   @override
   State<DaySessionSetupScreen> createState() => _DaySessionSetupScreenState();
 }
 
 class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
+  static String? _draftTitle;
   late final TextEditingController _titleCtrl;
+  late DateTime _selectedDate;
+  bool _titleEdited = false;
   final List<TextEditingController> _nameCtrls = [];
   final List<Candidate?> _picked = [];
   final TextEditingController _search = TextEditingController();
@@ -68,13 +74,41 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
   bool _loading = true;
   bool _saving = false;
 
+  String _dateLabel(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      helpText: '選擇日期',
+      cancelText: '取消',
+      confirmText: '確定',
+      fieldLabelText: '日期',
+      initialDate: _selectedDate,
+      firstDate: DateTime(2015),
+      lastDate: DateTime.now().add(const Duration(days: 30)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _selectedDate = picked;
+      if (!_titleEdited) {
+        _titleCtrl.text = '${_dateLabel(picked)} 全日局';
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    final dateStr =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    _titleCtrl = TextEditingController(text: '$dateStr 全日局');
+    _selectedDate = DateTime.now();
+    if (_draftTitle != null && _draftTitle!.trim().isNotEmpty) {
+      _titleCtrl = TextEditingController(text: _draftTitle!);
+      _titleEdited = true;
+    } else {
+      _titleCtrl = TextEditingController(text: '${_dateLabel(_selectedDate)} 全日局');
+    }
+    _groupId = widget.initialGroupId;
+    _filterGroupId = widget.initialGroupId;
     for (var i = 0; i < 4; i++) {
       _nameCtrls.add(TextEditingController());
       _picked.add(null);
@@ -87,11 +121,17 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     final presets = await widget.gameRepo.listRulesPresets();
     final meId = await widget.gameRepo.mePlayerId();
     if (!mounted) return;
+    final validInitialGroup = _groupId != null &&
+        roster.groups.any((g) => g.id == _groupId);
     setState(() {
       _roster = roster;
       _groups = roster.groups;
       _presets = presets;
       _candidates = roster.candidates;
+      if (!validInitialGroup) {
+        _groupId = null;
+        _filterGroupId = null;
+      }
       _loading = false;
       final self = roster.candidates.where((c) => c.self).firstOrNull;
       final me =
@@ -101,6 +141,9 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
         _nameCtrls[0].text = me.name;
       }
     });
+    if (validInitialGroup && _groupId != null) {
+      await _selectGroup(_groupId);
+    }
     final avatars = await _loader.avatars(roster.candidates);
     if (mounted) setState(() => _avatars = avatars);
   }
@@ -424,12 +467,9 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
         await _loader.materialize(self, self.name);
       }
 
-      final now = DateTime.now();
-      final dateStr =
-          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final day = await widget.dayRepo.create(
         title: sanitizeTitle(_titleCtrl.text),
-        date: dateStr,
+        date: _dateLabel(_selectedDate),
         players: players,
         groupId: _groupId,
         hkRules: _hkRules,
@@ -437,6 +477,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
         pokerRules: _pokerRules,
         enabledModes: modes,
       );
+      _draftTitle = null;
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
@@ -501,17 +542,35 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
     return Scaffold(
       backgroundColor: AppColors.paper,
       appBar: AppBar(title: const Text('開全日局')),
-      body: ListView(
+      body: DesktopCenteredBody(
+        maxWidth: 880,
+        child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           const LegalNoticeBanner(compact: true),
           const SizedBox(height: 12),
-          TextField(
-            controller: _titleCtrl,
-            decoration: const InputDecoration(
-              labelText: '全日局名稱',
-              border: OutlineInputBorder(),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _titleCtrl,
+                  onChanged: (v) {
+                    _titleEdited = true;
+                    _draftTitle = v;
+                  },
+                  decoration: const InputDecoration(
+                    labelText: '全日局名稱',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('day-setup-date-picker'),
+                onPressed: _pickDate,
+                icon: const Icon(Icons.calendar_today, size: 16),
+                label: Text(_dateLabel(_selectedDate)),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           Text(
@@ -530,7 +589,6 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
                   initialValue: _groupId,
                   decoration: const InputDecoration(
                     labelText: '群組',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                   items: [
@@ -699,27 +757,47 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                const Text(
-                  '參加人數：',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                for (var n = 4; n <= _maxPlayers; n++)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      key: ValueKey('day-player-count-$n'),
-                      visualDensity: VisualDensity.compact,
-                      label: Text('$n人'),
-                      selected: _nameCtrls.length == n,
-                      onSelected: (_) => _setPlayerCount(n),
-                    ),
+          Row(
+            children: [
+              const Text(
+                '參加人數：',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+              IconButton(
+                key: const Key('day-player-count-dec'),
+                tooltip: '減少人數',
+                visualDensity: VisualDensity.compact,
+                onPressed: _nameCtrls.length <= 4
+                    ? null
+                    : () => _setPlayerCount(_nameCtrls.length - 1),
+                icon: const Icon(Icons.remove_circle_outline),
+              ),
+              SizedBox(
+                width: 48,
+                child: Text(
+                  '${_nameCtrls.length} 人',
+                  key: const Key('day-player-count-value'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
                   ),
-              ],
-            ),
+                ),
+              ),
+              IconButton(
+                key: const Key('day-player-count-inc'),
+                tooltip: '增加人數',
+                visualDensity: VisualDensity.compact,
+                onPressed: _nameCtrls.length >= _maxPlayers
+                    ? null
+                    : () => _setPlayerCount(_nameCtrls.length + 1),
+                icon: const Icon(Icons.add_circle_outline),
+              ),
+              const Text(
+                '（4–$_maxPlayers 人）',
+                style: TextStyle(fontSize: 12, color: Color(0x991C140E)),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           if (_candidates.every((c) => c.self))
@@ -773,7 +851,6 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
                                 ? '預設${mahjongWindNames[i]}位'
                                 : '候補 / 德州位 ${i + 1}',
                             hintText: '留空將自動命名為「玩家${i + 1}」',
-                            border: const OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
@@ -857,6 +934,7 @@ class _DaySessionSetupScreenState extends State<DaySessionSetupScreen> {
             );
           }),
         ],
+      ),
       ),
     );
   }

@@ -321,9 +321,19 @@ class ApiClient {
     if (online) await restoreOnline();
   }
 
+  Future<void>? _restoreOnlineFuture;
+
   /// 同伺服器確認登入（背景做）：成功就更新資料、需要時換 token；
   /// 伺服器話 401 先登出；連唔到就保持本機登入狀態。
-  Future<void> restoreOnline() async {
+  /// 併發呼叫共用同一個請求，避免冷啟動時重複打 /me 或 /auth/refresh。
+  Future<void> restoreOnline() {
+    if (token == null || !hasServer) return Future.value();
+    return _restoreOnlineFuture ??= _restoreOnlineImpl().whenComplete(() {
+      _restoreOnlineFuture = null;
+    });
+  }
+
+  Future<void> _restoreOnlineImpl() async {
     if (token == null || !hasServer) return;
     final p = await SharedPreferences.getInstance();
     try {
@@ -464,6 +474,11 @@ class ApiClient {
 
   static const webClientHeader = 'x-mahjong-web';
 
+  static const _transientStatuses = {502, 503, 504};
+
+  /// 一般 GET 逾時 8 秒（配合 1 次短重試，避免瞬斷 502/503/504 或長卡 12 秒）。
+  static const getTimeout = Duration(seconds: 8);
+
   Future<Map<String, dynamic>> _send(
     String method,
     String path, {
@@ -473,33 +488,42 @@ class ApiClient {
   }) async {
     _requireServer();
     final uri = _u(path, query);
-    final limit = requestTimeout ?? timeout;
+    final limit = requestTimeout ?? (method == 'GET' ? getTimeout : timeout);
     final sentToken = token;
     final headers = _headers;
+    final maxAttempts = method == 'GET' ? 2 : 1;
     late http.Response res;
-    try {
-      switch (method) {
-        case 'GET':
-          res = await http.get(uri, headers: headers).timeout(limit);
-        case 'POST':
-          res = await http
-              .post(uri, headers: headers, body: jsonEncode(body ?? {}))
-              .timeout(limit);
-        case 'PATCH':
-          res = await http
-              .patch(uri, headers: headers, body: jsonEncode(body ?? {}))
-              .timeout(limit);
-        case 'PUT':
-          res = await http
-              .put(uri, headers: headers, body: jsonEncode(body ?? {}))
-              .timeout(limit);
-        case 'DELETE':
-          res = await http.delete(uri, headers: headers).timeout(limit);
-        default:
-          throw ApiException('不支援 $method');
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        switch (method) {
+          case 'GET':
+            res = await http.get(uri, headers: headers).timeout(limit);
+          case 'POST':
+            res = await http
+                .post(uri, headers: headers, body: jsonEncode(body ?? {}))
+                .timeout(limit);
+          case 'PATCH':
+            res = await http
+                .patch(uri, headers: headers, body: jsonEncode(body ?? {}))
+                .timeout(limit);
+          case 'PUT':
+            res = await http
+                .put(uri, headers: headers, body: jsonEncode(body ?? {}))
+                .timeout(limit);
+          case 'DELETE':
+            res = await http.delete(uri, headers: headers).timeout(limit);
+          default:
+            throw ApiException('不支援 $method');
+        }
+        if (attempt < maxAttempts &&
+            _transientStatuses.contains(res.statusCode)) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          continue;
+        }
+        break;
+      } catch (_) {
+        throw ApiException('連唔到伺服器 $baseUrl');
       }
-    } catch (e) {
-      throw ApiException('連唔到伺服器 $baseUrl');
     }
     Map<String, dynamic> json = {};
     if (res.body.isNotEmpty) {
@@ -845,6 +869,42 @@ class ApiClient {
   Future<void> deleteRemoteRulesPreset(String id) async {
     await _send('DELETE', '/me/rules-presets/$id');
   }
+
+  // ---------- 全日局（私人，跟帳號同步）----------
+
+  Future<List<Map<String, dynamic>>> listDaySessions() async {
+    final json = await _send('GET', '/me/day-sessions');
+    return (json['daySessions'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> putDaySession(
+    String id,
+    Map<String, dynamic> body,
+  ) =>
+      _send('PUT', '/me/day-sessions/$id', body: body);
+
+  Future<void> deleteRemoteDaySession(String id) async {
+    await _send('DELETE', '/me/day-sessions/$id');
+  }
+
+  // ---------- 港麻讀牌 AI 訓練紀錄（私人，跟帳號雲端同步）----------
+
+  Future<List<Map<String, dynamic>>> listTrainerSessions() async {
+    final json = await _send('GET', '/me/trainer-sessions');
+    return (json['trainerSessions'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> putTrainerSession(
+    String id,
+    Map<String, dynamic> body,
+  ) =>
+      _send('PUT', '/me/trainer-sessions/$id', body: body);
+
+  Future<void> deleteRemoteTrainerSession(String id) async {
+    await _send('DELETE', '/me/trainer-sessions/$id');
+  }
   // ---------- guild 聊天／共享快捷／統計 ----------
 
   Future<List<Map<String, dynamic>>> listGroupMessages(
@@ -895,8 +955,11 @@ class ApiClient {
     await _send('DELETE', '/me/groups/$groupId/presets/$presetId');
   }
 
-  Future<Map<String, dynamic>> groupStats(String groupId) =>
-      _send('GET', '/me/groups/$groupId/stats');
+  Future<Map<String, dynamic>> groupStats(String groupId) => _send(
+        'GET',
+        '/me/groups/$groupId/stats',
+        query: {'tzOffset': '${DateTime.now().timeZoneOffset.inMinutes}'},
+      );
 
   Future<Map<String, dynamic>> uploadGroupIcon(
       String id, Uint8List bytes) async {

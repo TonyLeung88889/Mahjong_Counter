@@ -17,9 +17,9 @@ Future<bool> confirmDeleteGame(BuildContext context) async {
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('取消'),
         ),
-        FilledButton(
+        OutlinedButton(
           key: const Key('confirm-delete-game'),
-          style: FilledButton.styleFrom(backgroundColor: AppColors.lacquer),
+          style: AppButtonStyles.deleteOutlined(),
           onPressed: () => Navigator.pop(ctx, true),
           child: const Text('刪除'),
         ),

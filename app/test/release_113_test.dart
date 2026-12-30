@@ -139,9 +139,10 @@ void main() {
         ),
       ];
       final csv = sessionsToCsv('me', records);
-      expect(csv.split('\n').first, contains('我的淨額'));
+      expect(csv.split('\n').first, contains('玩家1,淨額1'));
       expect(csv, contains('週五'));
       expect(csv, contains('大學'));
+      expect(csv, contains('清章'));
       expect(csv, contains('100'));
       expect(csv, isNot(contains('未找數')));
       expect(csv, isNot(contains('冇我')));

@@ -6,9 +6,11 @@ cd app
 # --no-web-resources-cdn: local canvaskit (required by our CSP)
 # --no-wasm-dry-run: keep JS/CanvasKit build without dry-run warning
 # Installability: app/web/pwa_sw.js via splash_boot.js (flutter_bootstrap.js omits Flutter SW)
+# --no-tree-shake-icons: keep full MaterialIcons glyph set so cached/updated web clients never show □ tofu boxes
 flutter build web --release --base-href /app/ \
   --no-web-resources-cdn \
-  --no-wasm-dry-run
+  --no-wasm-dry-run \
+  --no-tree-shake-icons
 cd ..
 rm -rf server/web
 cp -a app/build/web server/web

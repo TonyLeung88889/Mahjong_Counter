@@ -328,4 +328,199 @@ void main() {
     expect(ctrl.error, contains('已經喺枱上'));
     expect(ctrl.players.length, 2);
   });
+
+  test('v1.0.65: 清章同跑馬仔補錄支援超過 4 人，雲端摘要匯入唔截斷第 5–12 人，全日局補錄邏輯同普通全日局一致',
+      () async {
+    final db = await AppDatabase.openAt(inMemoryDatabasePath);
+    addTearDown(db.db.close);
+    final repo = GameRepository(db);
+    final dayRepo = DaySessionRepository(db, repo);
+
+    const p1 = Player(id: 'b1', name: '阿甲');
+    const p2 = Player(id: 'b2', name: '阿乙');
+    const p3 = Player(id: 'b3', name: '阿丙');
+    const p4 = Player(id: 'b4', name: '阿丁');
+    const p5 = Player(id: 'b5', name: '阿戊');
+    const p6 = Player(id: 'b6', name: '阿己');
+
+    // 1. 單場香港麻雀（清章）6 人補錄
+    final hk6 = await repo.createDirectSettledSession(
+      title: '6人清章補錄',
+      players: const [p1, p2, p3, p4, p5, p6],
+      nets: const {
+        'b1': 200,
+        'b2': 100,
+        'b3': -50,
+        'b4': -50,
+        'b5': -100,
+        'b6': -100,
+      },
+      mode: GameMode.hongKong,
+      date: DateTime(2026, 11, 10, 20, 0),
+    );
+    final loadedHk6 = await repo.loadSession(hk6.id);
+    expect(loadedHk6, isNotNull);
+    expect(loadedHk6!.players.length, 6);
+    expect(loadedHk6.nets()['b6'], -100);
+
+    // 2. 雲端摘要匯入 6 人唔再截斷至 4 人
+    await repo.importCloudStub({
+      'id': 'stub-6-players',
+      'title': '雲端6人跑馬補錄',
+      'startedAt': DateTime(2026, 11, 11).millisecondsSinceEpoch,
+      'settledAt': DateTime(2026, 11, 11, 2).millisecondsSinceEpoch,
+      'players': [
+        {'key': 'b1', 'name': '阿甲', 'net': 150},
+        {'key': 'b2', 'name': '阿乙', 'net': 50},
+        {'key': 'b3', 'name': '阿丙', 'net': -50},
+        {'key': 'b4', 'name': '阿丁', 'net': -50},
+        {'key': 'b5', 'name': '阿戊', 'net': -50},
+        {'key': 'b6', 'name': '阿己', 'net': -50},
+      ],
+    });
+    final loadedStub = await repo.loadSession('stub-6-players');
+    expect(loadedStub, isNotNull);
+    expect(loadedStub!.players.length, 6);
+
+    // 3. 全日局補錄（過往日期 + 5 人開局 + 補錄 5 人清章 + 補錄 6 人跑馬仔自動加第 6 人 + 合併找數）
+    final day = await dayRepo.create(
+      title: '2026-11-15 全日局（補錄）',
+      date: '2026-11-15',
+      players: const [p1, p2, p3, p4, p5],
+    );
+    await dayRepo.recordDirectGameInDay(
+      day: day,
+      mode: GameMode.hongKong,
+      players: const [p1, p2, p3, p4, p5],
+      nets: const {'b1': 120, 'b2': -20, 'b3': -30, 'b4': -40, 'b5': -30},
+      date: DateTime(2026, 11, 15, 16, 0),
+    );
+    final refreshedDay = (await dayRepo.load(day.id))!;
+    await dayRepo.recordDirectGameInDay(
+      day: refreshedDay,
+      mode: GameMode.paoma,
+      players: const [p1, p2, p3, p4, p5, p6],
+      nets: const {
+        'b1': -20,
+        'b2': 100,
+        'b3': -20,
+        'b4': -20,
+        'b5': -20,
+        'b6': -20,
+      },
+      date: DateTime(2026, 11, 15, 20, 0),
+    );
+    await dayRepo.settleDay(day.id);
+    final settledDay = (await dayRepo.load(day.id))!;
+    expect(settledDay.isSettled, isTrue);
+    expect(settledDay.games.length, 2);
+    expect(settledDay.allParticipants.length, 6);
+    final combined = settledDay.combinedNets();
+    expect(combined['b1'], 100);
+    expect(combined['b2'], 80);
+    expect(combined['b6'], -20);
+    expect(combined.values.fold<int>(0, (a, b) => a + b), 0);
+  });
+
+  test('v1.0.65: 清章同跑馬仔場邊候補名單持久化與換人後顯示已離場玩家正負數', () async {
+    final db = await AppDatabase.openAt(inMemoryDatabasePath);
+    addTearDown(db.db.close);
+    final repo = GameRepository(db);
+
+    const p1 = Player(id: 't1', name: '東哥');
+    const p2 = Player(id: 't2', name: '南妹');
+    const p3 = Player(id: 't3', name: '西仔');
+    const p4 = Player(id: 't4', name: '北叔');
+    const p5 = Player(id: 't5', name: '候補五');
+
+    final session = await repo.createSession(
+      title: '清章場邊拖拉測試',
+      players: const [p1, p2, p3, p4],
+      rules: RuleSet.hongKongFull,
+    );
+    final ctrl1 = GameController(session, repo);
+    final okAdd = await ctrl1.addBenchPlayer(p5);
+    expect(okAdd, isTrue);
+    await ctrl1.idle;
+    expect(ctrl1.offTablePlayers.map((p) => p.id), ['t5']);
+
+    // 打一鋪令東哥贏錢，再將候補五換入替東哥
+    await ctrl1.record(
+      const HandDraft(
+        type: HandType.discard,
+        winnerIds: ['t1'],
+        discarderId: 't2',
+        faan: 3,
+      ),
+    );
+    final swapped = await ctrl1.swap(0, p5);
+    expect(swapped, isTrue);
+    await ctrl1.idle;
+
+    // 場邊清單即時顯示已離場嘅東哥，且正負數大於 0
+    expect(ctrl1.offTablePlayers.map((p) => p.id), contains('t1'));
+    expect(ctrl1.standings['t1']!.net, greaterThan(0));
+
+    // 重入牌局後場邊候補仍然保留
+    final reloaded = (await repo.loadSession(session.id))!;
+    final ctrl2 = GameController(reloaded, repo);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(ctrl2.offTablePlayers.map((p) => p.id), contains('t1'));
+  });
+
+  test('v1.0.66: 全日局子場繼承全日局日期，結算後僅可改日期而不可改數據並自動入同步佇列', () async {
+    final db = await AppDatabase.openAt(inMemoryDatabasePath);
+    addTearDown(db.db.close);
+    final repo = GameRepository(db);
+    final dayRepo = DaySessionRepository(db, repo);
+
+    const p1 = Player(id: 'd1', name: '甲');
+    const p2 = Player(id: 'd2', name: '乙');
+    const p3 = Player(id: 'd3', name: '丙');
+    const p4 = Player(id: 'd4', name: '丁');
+
+    final day = await dayRepo.create(
+      title: '2026-10-01 全日局',
+      date: '2026-10-01',
+      players: const [p1, p2, p3, p4],
+    );
+    final g1 = await dayRepo.startGameInDay(
+      day: day,
+      mode: GameMode.hongKong,
+      seatedPlayers: const [p1, p2, p3, p4],
+    );
+    expect(g1.startedAt.year, 2026);
+    expect(g1.startedAt.month, 10);
+    expect(g1.startedAt.day, 1);
+
+    final ctrl = GameController(g1, repo);
+    await ctrl.record(
+      const HandDraft(
+        type: HandType.discard,
+        winnerIds: ['d1'],
+        discarderId: 'd2',
+        faan: 3,
+      ),
+    );
+    await ctrl.idle;
+    final originalNets = ctrl.session.nets();
+
+    await dayRepo.settleDay(day.id);
+    final settledDay = (await dayRepo.load(day.id))!;
+    expect(settledDay.isSettled, isTrue);
+    expect(settledDay.games.first.settledAt?.month, 10);
+    expect(settledDay.games.first.settledAt?.day, 1);
+
+    // 結算後只修改日期
+    await dayRepo.updateDate(day.id, '2026-10-05');
+    final updatedDay = (await dayRepo.load(day.id))!;
+    expect(updatedDay.date, '2026-10-05');
+    expect(updatedDay.isSettled, isTrue);
+    expect(updatedDay.games.first.startedAt.month, 10);
+    expect(updatedDay.games.first.startedAt.day, 5);
+    expect(updatedDay.games.first.settledAt?.month, 10);
+    expect(updatedDay.games.first.settledAt?.day, 5);
+    expect(updatedDay.games.first.nets(), originalNets);
+    expect(await repo.pendingSyncCount(), greaterThan(0));
+  });
 }

@@ -606,7 +606,7 @@ extension GroupRoutes on Api {
     return _json({'deleted': true, 'id': presetId, 'updatedAt': now});
   }
 
-  // ---------- guild 統計（總場數 + 成員輸贏）----------
+  // ---------- guild 統計（總場數 + 成員輸贏；含按年／按月分組）----------
 
   Future<Response> _groupStats(Request request, String groupId) async {
     final uid = _userId(request);
@@ -626,17 +626,30 @@ extension GroupRoutes on Api {
       return _json({'error': '唔係成員', 'code': 'NOT_MEMBER'}, status: 403);
     }
     final name = g.first['name'] as String;
+    // 預設香港時區（UTC+8 = 480 分鐘），可由客戶端傳 tzOffset（分鐘）覆寫。
+    final tzOffsetRaw =
+        int.tryParse(request.url.queryParameters['tzOffset'] ?? '') ?? 480;
+    final tzOffset = tzOffsetRaw.clamp(-720, 840);
     // 戰績金額 = 每場 players[].net（場淨額）加總，同對帳一樣用場單位，
     // 唔係單鋪流水、亦唔係只計一場。優先 group_id；舊資料退回 group_name。
     final sessions = db.select(
-      'SELECT payload FROM game_sessions '
+      'SELECT started_at, settled_at, payload FROM game_sessions '
       'WHERE settled_at IS NOT NULL '
       'AND (group_id = ?1 OR (group_id IS NULL AND group_name = ?2))',
       [groupId, name],
     );
     final nets = <String, int>{};
     final games = <String, int>{};
+    final localNames = <String, String>{};
+    final yearGames = <int, int>{};
+    final yearNets = <int, Map<String, int>>{};
+    final yearPlayerGames = <int, Map<String, int>>{};
+    final monthGames = <String, int>{};
+    final monthNets = <String, Map<String, int>>{};
+    final monthPlayerGames = <String, Map<String, int>>{};
+    final monthMeta = <String, ({int year, int month})>{};
     var total = 0;
+
     for (final s in sessions) {
       Map<String, dynamic> payload;
       try {
@@ -647,14 +660,64 @@ extension GroupRoutes on Api {
       final players = payload['players'];
       if (players is! List) continue;
       total += 1;
+
+      final ts = (s['started_at'] as num?)?.toInt() ??
+          (s['settled_at'] as num?)?.toInt() ??
+          (payload['startedAt'] as num?)?.toInt() ??
+          (payload['settledAt'] as num?)?.toInt();
+      int? year;
+      String? monthKey;
+      if (ts != null) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true)
+            .add(Duration(minutes: tzOffset));
+        year = dt.year;
+        final month = dt.month;
+        monthKey =
+            '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}';
+        yearGames[year] = (yearGames[year] ?? 0) + 1;
+        yearNets.putIfAbsent(year, () => <String, int>{});
+        yearPlayerGames.putIfAbsent(year, () => <String, int>{});
+        monthGames[monthKey] = (monthGames[monthKey] ?? 0) + 1;
+        monthNets.putIfAbsent(monthKey, () => <String, int>{});
+        monthPlayerGames.putIfAbsent(monthKey, () => <String, int>{});
+        monthMeta[monthKey] = (year: year, month: month);
+      }
+
       for (final p in players) {
         if (p is! Map) continue;
-        final userId = p['userId'];
         // 場淨額（settle 後每人淨輸贏），跨本圈子全部已找數局加總。
+        // 同時計入未連結帳號嘅本機／訪客玩家，確保圈子總戰績與年／月榜維持零和。
         final net = p['net'];
-        if (userId is! String || net is! num) continue;
-        nets[userId] = (nets[userId] ?? 0) + net.toInt();
-        games[userId] = (games[userId] ?? 0) + 1;
+        if (net is! num) continue;
+        final rawUserId = (p['userId'] as String?)?.trim();
+        final String memberKey;
+        if (rawUserId != null && rawUserId.isNotEmpty) {
+          memberKey = rawUserId;
+        } else {
+          final rawName = (p['name'] as String?)?.trim() ?? '';
+          final rawKey = (p['key'] as String?)?.trim() ?? '';
+          final display = rawName.isNotEmpty
+              ? rawName
+              : (rawKey.isNotEmpty ? rawKey : '本機玩家');
+          memberKey =
+              'local:${(rawName.isNotEmpty ? rawName : rawKey).toLowerCase()}';
+          localNames.putIfAbsent(memberKey, () => display);
+        }
+        final delta = net.toInt();
+        nets[memberKey] = (nets[memberKey] ?? 0) + delta;
+        games[memberKey] = (games[memberKey] ?? 0) + 1;
+        if (year != null) {
+          final yn = yearNets[year]!;
+          final yg = yearPlayerGames[year]!;
+          yn[memberKey] = (yn[memberKey] ?? 0) + delta;
+          yg[memberKey] = (yg[memberKey] ?? 0) + 1;
+        }
+        if (monthKey != null) {
+          final mn = monthNets[monthKey]!;
+          final mg = monthPlayerGames[monthKey]!;
+          mn[memberKey] = (mn[memberKey] ?? 0) + delta;
+          mg[memberKey] = (mg[memberKey] ?? 0) + 1;
+        }
       }
     }
     final members = db.select(
@@ -665,7 +728,7 @@ extension GroupRoutes on Api {
       [groupId],
     );
     final memberIds = {for (final m in members) m['member_user_id'] as String};
-    // 亦顯示打過但唔喺而家成員名單嘅人
+    // 亦顯示打過但唔喺而家成員名單嘅人（含本機／訪客玩家，確保零和）
     for (final id in nets.keys) {
       memberIds.add(id);
     }
@@ -679,35 +742,94 @@ extension GroupRoutes on Api {
     };
     for (final id in [...memberIds]) {
       if (!byId.containsKey(id)) {
-        final u = db.select(
-          'SELECT username, display_name FROM users WHERE id = ?',
-          [id],
-        ).firstOrNull;
-        byId[id] = {
-          'member_user_id': id,
-          'username': u?['username'],
-          'display_name': u?['display_name'],
-        };
+        if (localNames.containsKey(id)) {
+          byId[id] = {
+            'member_user_id': id,
+            'username': null,
+            'display_name': localNames[id],
+          };
+        } else {
+          final u = db.select(
+            'SELECT username, display_name FROM users WHERE id = ?',
+            [id],
+          ).firstOrNull;
+          byId[id] = {
+            'member_user_id': id,
+            'username': u?['username'],
+            'display_name': u?['display_name'],
+          };
+        }
       }
     }
-    final standings = [
-      for (final id in memberIds)
+
+    List<Map<String, dynamic>> buildStandings(
+      Iterable<String> ids,
+      Map<String, int> netMap,
+      Map<String, int> gameMap,
+    ) {
+      return [
+        for (final id in ids)
+          {
+            'id': id,
+            'username': byId[id]?['username'],
+            'displayName': byId[id]?['display_name'],
+            'net': netMap[id] ?? 0,
+            'games': gameMap[id] ?? 0,
+            if (localNames.containsKey(id)) 'isLocal': true,
+          },
+      ]..sort((a, b) {
+          final n = (b['net'] as int).compareTo(a['net'] as int);
+          if (n != 0) return n;
+          final gc = (b['games'] as int).compareTo(a['games'] as int);
+          if (gc != 0) return gc;
+          final na = ((a['displayName'] as String?)?.isNotEmpty == true
+                  ? a['displayName'] as String
+                  : (a['username'] as String? ?? ''))
+              .toLowerCase();
+          final nb = ((b['displayName'] as String?)?.isNotEmpty == true
+                  ? b['displayName'] as String
+                  : (b['username'] as String? ?? ''))
+              .toLowerCase();
+          return na.compareTo(nb);
+        });
+    }
+
+    final standings = buildStandings(memberIds, nets, games);
+    final sortedYears = yearGames.keys.toList()..sort((a, b) => b.compareTo(a));
+    final byYear = [
+      for (final y in sortedYears)
         {
-          'id': id,
-          'username': byId[id]?['username'],
-          'displayName': byId[id]?['display_name'],
-          'net': nets[id] ?? 0,
-          'games': games[id] ?? 0,
+          'year': y,
+          'games': yearGames[y] ?? 0,
+          'members': buildStandings(
+            yearPlayerGames[y]!.keys,
+            yearNets[y]!,
+            yearPlayerGames[y]!,
+          ),
         },
-    ]..sort((a, b) {
-        final n = (b['net'] as int).compareTo(a['net'] as int);
-        if (n != 0) return n;
-        return (b['games'] as int).compareTo(a['games'] as int);
-      });
+    ];
+    final sortedMonths = monthGames.keys.toList()
+      ..sort((a, b) => b.compareTo(a));
+    final byMonth = [
+      for (final k in sortedMonths)
+        {
+          'key': k,
+          'year': monthMeta[k]!.year,
+          'month': monthMeta[k]!.month,
+          'games': monthGames[k] ?? 0,
+          'members': buildStandings(
+            monthPlayerGames[k]!.keys,
+            monthNets[k]!,
+            monthPlayerGames[k]!,
+          ),
+        },
+    ];
     return _json({
       'groupId': groupId,
       'games': total,
       'members': standings,
+      'byYear': byYear,
+      'byMonth': byMonth,
     });
   }
 

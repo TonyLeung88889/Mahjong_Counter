@@ -38,6 +38,8 @@ class SyncStatusChip extends StatelessWidget {
       child: ActionChip(
         key: const Key('sync-chip'),
         visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         backgroundColor: hasPending
             ? AppColors.lacquer.withValues(alpha: 0.12)
             : Colors.white,
@@ -61,8 +63,10 @@ class SyncStatusChip extends StatelessWidget {
         label: Text(
           label,
           maxLines: 1,
+          softWrap: false,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
+            fontSize: 13,
             color: hasPending ? AppColors.lacquerDark : AppColors.ink,
             fontWeight: FontWeight.w700,
           ),

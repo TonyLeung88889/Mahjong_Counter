@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/game_repository.dart';
@@ -121,6 +122,14 @@ class _WebAuthGateState extends State<WebAuthGate> {
   Widget _app(Widget home) => MaterialApp(
         title: '麻雀發燒友',
         debugShowCheckedModeBanner: false,
+        locale: const Locale('zh', 'HK'),
+        supportedLocales: const [
+          Locale('zh', 'HK'),
+          Locale('zh', 'TW'),
+          Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+          Locale('en'),
+        ],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: buildTheme(),
         home: home,
       );

@@ -24,6 +24,8 @@ extension AdminRoutes on Api {
     r
       ..post('/admin/reauth', admin(_adminReauth))
       ..get('/admin/overview', admin(_adminOverview))
+      ..post('/admin/settings/premium-required',
+          admin(_adminSetPremiumRequired))
       ..get('/admin/users', admin(_adminUsers))
       ..get('/admin/users/<id>', admin(_adminUser))
       ..post('/admin/users/<id>/premium', admin(_adminPremium, sensitive: true))
@@ -167,7 +169,7 @@ extension AdminRoutes on Api {
           "SELECT COUNT(DISTINCT user_id) FROM entitlements WHERE status != 'revoked' "
           'AND expires_at + ? > ?',
           [premiumGrace.inMilliseconds, nowMs]),
-      'premiumRequired': requirePremium,
+      'premiumRequired': isPremiumRequired,
       'liveGames': _count('SELECT COUNT(DISTINCT session_id) FROM live_seats'),
       'gamesToday': _count(
           'SELECT COUNT(*) FROM game_sessions WHERE started_at >= ?',
@@ -597,12 +599,42 @@ extension AdminRoutes on Api {
     return _json({'released': n});
   }
 
+  // ---------- 系統設定 ----------
+
+  /// 一鍵開關全站 Premium 要求（持久化於 server_settings，重啟保留）。
+  /// 關閉後所有一般用戶免 Premium 即可使用全部網上功能（唔包括管理員後台）。
+  Future<Response> _adminSetPremiumRequired(Request request) async {
+    final body = _body(request, await request.readAsString());
+    if (body == null) return _bad('JSON 無效');
+    final requiredVal = body['required'];
+    if (requiredVal is! bool) {
+      return _bad('required 要係 bool');
+    }
+    final before = isPremiumRequired;
+    final now = _clock().millisecondsSinceEpoch;
+    db.execute(
+      "INSERT INTO server_settings (key, value, updated_at) "
+      "VALUES ('require_premium', ?, ?) "
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value, '
+      'updated_at = excluded.updated_at',
+      [requiredVal ? 'true' : 'false', now],
+    );
+    _audit(
+      request,
+      'settings.premium_required',
+      before: {'premiumRequired': before},
+      after: {'premiumRequired': requiredVal},
+    );
+    return _json({'premiumRequired': isPremiumRequired});
+  }
+
   // ---------- Premium／訂閱 ----------
 
   Future<Response> _adminEntitlements(Request request) async {
     final p = request.url.queryParameters;
     final days = int.tryParse(p['expiringDays'] ?? '');
     return _json({
+      'premiumRequired': isPremiumRequired,
       'entitlements': entitlements.listAll(
         source: p['source'],
         expiringWithin: days == null ? null : Duration(days: days),

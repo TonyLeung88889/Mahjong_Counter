@@ -395,6 +395,33 @@ class AddFriendScreenState extends State<AddFriendScreen> {
     }
     final hits = _hits ?? const <UserHit>[];
     if (hits.isEmpty) {
+      final me = api.me;
+      final qNorm =
+          _query.text.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+      if (me != null &&
+          qNorm.isNotEmpty &&
+          (qNorm == me.username.toLowerCase() ||
+              qNorm == me.displayName.toLowerCase())) {
+        return [
+          PaperCard(
+            key: const Key('add-friend-self-card'),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                const Icon(Icons.sentiment_satisfied_alt,
+                    color: AppColors.felt),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '呢個係你自己（@${me.username}），唔使加自己做好友啦！',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ];
+      }
       return const [
         Padding(
           padding: EdgeInsets.all(16),

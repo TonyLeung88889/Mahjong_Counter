@@ -142,8 +142,7 @@ void main() {
                   body: pokerLiveUpload([host.$2, amy.$2]), token: host.$1))
               .statusCode,
           200);
-      // host 開一手：button=0 → SB=p1 BB 會係… 2 seats: sb=p1, bb=p0? 
-      // n=2: btn=0, sb=next(0)=1, bb=next(1)=0, acting=next(0)=1 → p1
+      // n=2 Heads-Up: btn=1 → sb=p1, bb=p0, acting=p1
       final start = await call(
         'POST',
         '/sessions/$sid/poker/actions',
@@ -151,7 +150,7 @@ void main() {
           clientId: 'c-start',
           playerId: 'p0',
           type: 'start_hand',
-          extra: {'button_index': 0, 'big_blind': 2, 'current_bet': 2},
+          extra: {'button_index': 1, 'big_blind': 2, 'current_bet': 2},
         ),
         token: host.$1,
       );
@@ -256,7 +255,7 @@ void main() {
                   body: pokerLiveUpload([host.$2, amy.$2]), token: host.$1))
               .statusCode,
           200);
-      // 2p: acting after start = p1
+      // 2p Heads-Up: btn=1 → acting after start = p1
       expect(
           (await call(
             'POST',
@@ -265,7 +264,7 @@ void main() {
               clientId: 'c-sh2',
               playerId: 'p0',
               type: 'start_hand',
-              extra: {'button_index': 0, 'big_blind': 2, 'current_bet': 2},
+              extra: {'button_index': 1, 'big_blind': 2, 'current_bet': 2},
             ),
             token: host.$1,
           ))
@@ -316,7 +315,7 @@ void main() {
           clientId: 'g-sh',
           playerId: 'p0',
           type: 'start_hand',
-          extra: {'button_index': 0, 'big_blind': 2, 'current_bet': 2},
+          extra: {'button_index': 1, 'big_blind': 2, 'current_bet': 2},
         ),
         token: host.$1,
       );
@@ -427,7 +426,7 @@ void main() {
               clientId: 'm-sh',
               playerId: 'p0',
               type: 'start_hand',
-              extra: {'button_index': 0, 'big_blind': 2, 'current_bet': 2},
+              extra: {'button_index': 1, 'big_blind': 2, 'current_bet': 2},
             ),
             token: host.$1,
           ))
@@ -461,6 +460,130 @@ void main() {
       expect(got.statusCode, 200);
       final actions = (await json(got))['actions'] as List;
       expect(actions.length, greaterThanOrEqualTo(3));
+    });
+
+    test('no_chips：枱主可代未連結本機座位操作，但仍唔可以代已連結好友操作', () async {
+      final host = await register('hostloc');
+      final amy = await register('amyloc');
+      await befriend(host, 'amyloc', amy);
+      final sid = 'PK-LOCAL-SEAT';
+      // p0=host, p1=local(null), p2=amy
+      expect(
+          (await call('PUT', '/sessions/$sid',
+                  body: pokerLiveUpload([host.$2, null, amy.$2],
+                      pokerMode: 'no_chips'),
+                  token: host.$1))
+              .statusCode,
+          200);
+      // 3 seats: btn=0 -> sb=1, bb=2, acting=0 (p0)
+      expect(
+          (await call(
+            'POST',
+            '/sessions/$sid/poker/actions',
+            body: actionBody(
+              clientId: 'loc-sh',
+              playerId: 'p0',
+              type: 'start_hand',
+              extra: {'button_index': 0, 'big_blind': 2, 'current_bet': 2},
+            ),
+            token: host.$1,
+          ))
+              .statusCode,
+          200);
+      // p0 (host) calls -> next acting is p1 (unlinked local seat)
+      expect(
+          (await call(
+            'POST',
+            '/sessions/$sid/poker/actions',
+            body: actionBody(
+              clientId: 'loc-p0-call',
+              playerId: 'p0',
+              type: 'call',
+            ),
+            token: host.$1,
+          ))
+              .statusCode,
+          200);
+      // host acts on behalf of unlinked local seat p1 -> allowed (200)
+      final localAct = await call(
+        'POST',
+        '/sessions/$sid/poker/actions',
+        body: actionBody(
+          clientId: 'loc-p1-call',
+          playerId: 'p1',
+          type: 'call',
+        ),
+        token: host.$1,
+      );
+      expect(localAct.statusCode, 200);
+      // next acting is p2 (linked amy) -> host forging p2 still gets 403 NOT_YOUR_ACTION
+      final forgeLinked = await call(
+        'POST',
+        '/sessions/$sid/poker/actions',
+        body: actionBody(
+          clientId: 'loc-p2-forge',
+          playerId: 'p2',
+          type: 'check',
+        ),
+        token: host.$1,
+      );
+      expect(forgeLinked.statusCode, 403);
+      expect((await json(forgeLinked))['code'], 'NOT_YOUR_ACTION');
+    });
+
+    test('Heads-Up 2人單挑：Button 先行動，fold 後接 end_hand 唔會誤報 NOT_YOUR_ACTION',
+        () async {
+      final host = await register('huhost');
+      final p2 = await register('hup2');
+      await befriend(host, 'hup2', p2);
+      const sid = 'PK-HU-1';
+      expect(
+          (await call('PUT', '/sessions/$sid',
+                  body: pokerLiveUpload([host.$2, p2.$2]), token: host.$1))
+              .statusCode,
+          200);
+      expect(
+          (await call(
+            'POST',
+            '/sessions/$sid/poker/actions',
+            body: actionBody(
+              clientId: 'hu-start',
+              playerId: 'p0',
+              type: 'start_hand',
+              extra: {'button_index': 0, 'big_blind': 2},
+            ),
+            token: host.$1,
+          ))
+              .statusCode,
+          200);
+      // 2人單挑：Button (p0) 係 SB 且翻牌前先行動
+      final foldRes = await call(
+        'POST',
+        '/sessions/$sid/poker/actions',
+        body: actionBody(
+          clientId: 'hu-fold',
+          playerId: 'p0',
+          type: 'fold',
+        ),
+        token: host.$1,
+      );
+      expect(foldRes.statusCode, 200);
+      final endRes = await call(
+        'POST',
+        '/sessions/$sid/poker/actions',
+        body: actionBody(
+          clientId: 'hu-end',
+          playerId: 'p0',
+          type: 'end_hand',
+          extra: {
+            'winner_ids': ['p1'],
+            'pot': 3,
+            'auto_fold': true,
+          },
+        ),
+        token: host.$1,
+      );
+      expect(endRes.statusCode, 200);
     });
   });
 }

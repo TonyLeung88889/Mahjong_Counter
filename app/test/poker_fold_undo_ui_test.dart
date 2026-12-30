@@ -129,6 +129,8 @@ void main() {
       find.byType(ListView),
       const Offset(0, -120),
     );
+    await tester.ensureVisible(find.byKey(const Key('poker-raise')));
+    await tester.pump();
     final raiseBtn =
         tester.widget<FilledButton>(find.byKey(const Key('poker-raise')));
     expect(raiseBtn.style?.foregroundColor?.resolve({}), Colors.white);

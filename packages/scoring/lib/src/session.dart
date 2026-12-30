@@ -39,8 +39,13 @@ class HandEvent extends SessionEvent {
 }
 
 class SwapEvent extends SessionEvent {
-  const SwapEvent(this.swap);
+  const SwapEvent(this.swap, {this.paired});
   final SeatSwap swap;
+
+  /// 場上互換座位時，與 [swap] 成對嘅後半筆紀錄（非 null 表示兩人對調，而非離場換人）。
+  final SeatSwap? paired;
+
+  bool get isExchange => paired != null;
 }
 
 /// 槓／追豬（唔算一鋪）。
@@ -79,7 +84,7 @@ class GameSession {
   final ScoreEngine engine;
   String? groupId;
   SessionStatus status;
-  final DateTime startedAt;
+  DateTime startedAt;
   DateTime? settledAt;
 
   final List<HandResult> hands = [];
@@ -403,6 +408,71 @@ class GameSession {
     return s;
   }
 
+  /// 場上兩位玩家互換座位：[seatA] 同 [seatB] 對調。
+  /// 以一對相連 [SeatSwap] 記錄，兼容現有資料庫／同步／上家方位重放。
+  List<SeatSwap> exchangeSeats({required int seatA, required int seatB}) {
+    if (isSettled) throw ScoreException('已找數，唔可以再換位');
+    if (seatA < 0 ||
+        seatA >= _seats.length ||
+        seatB < 0 ||
+        seatB >= _seats.length) {
+      throw ScoreException('冇呢個座位');
+    }
+    if (seatA == seatB) {
+      throw ScoreException('同一個座位唔使換位');
+    }
+    final a = _seats[seatA];
+    final b = _seats[seatB];
+    final seq1 = _nextSeq();
+    final s1 = SeatSwap(
+      afterHand: hands.length,
+      seat: seatA,
+      outgoing: a,
+      incoming: b,
+      seq: seq1,
+    );
+    final s2 = SeatSwap(
+      afterHand: hands.length,
+      seat: seatB,
+      outgoing: b,
+      incoming: a,
+      seq: seq1 + 1,
+    );
+    _seats[seatA] = b;
+    _seats[seatB] = a;
+    swaps.add(s1);
+    swaps.add(s2);
+    return [s1, s2];
+  }
+
+  /// 判斷 [s] 係咪場上互換座位嘅後半筆紀錄；如係，回傳相配嘅前半筆。
+  SeatSwap? pairedExchangeOf(SeatSwap s) {
+    final idx = swaps.indexOf(s);
+    if (idx <= 0) return null;
+    final prev = swaps[idx - 1];
+    if (prev.afterHand != s.afterHand) return null;
+    if (prev.seat == s.seat) return null;
+    if (prev.outgoing.id != s.incoming.id ||
+        prev.incoming.id != s.outgoing.id) {
+      return null;
+    }
+    final hasBetweenExtra = extras.any(
+      (e) => e.afterHand == s.afterHand && e.seq > prev.seq && e.seq < s.seq,
+    );
+    if (hasBetweenExtra) return null;
+    return prev;
+  }
+
+  /// 判斷 [s] 係咪屬於「場上兩人互換座位」嘅其中一筆（前半或後半）。
+  bool isPartOfExchange(SeatSwap s) {
+    if (pairedExchangeOf(s) != null) return true;
+    final idx = swaps.indexOf(s);
+    if (idx >= 0 && idx + 1 < swaps.length) {
+      return pairedExchangeOf(swaps[idx + 1]) == s;
+    }
+    return false;
+  }
+
   /// 找數調整：寫入一筆 [ExtraKind.settleAdjust]，令 [nets] 變成目標場淨額。
   /// [deltaByPlayer] 合計必須為 0。
   ExtraPayment recordSettleAdjust(Map<String, int> deltaByPlayer) {
@@ -486,12 +556,17 @@ class GameSession {
   Object? get lastEvent =>
       _lastExtraEvent ?? (hands.isEmpty ? null : hands.last);
 
-  /// 還原最後一次換人，座位交返原本嗰位。
+  /// 還原最後一次換人（若係場上兩人換位則一併還原兩個座位）。
   SeatSwap? undoSwap() {
     final s = _lastExtraEvent;
     if (s is! SeatSwap) return null;
+    final paired = pairedExchangeOf(s);
     swaps.remove(s);
     _seats[s.seat] = s.outgoing;
+    if (paired != null) {
+      swaps.remove(paired);
+      _seats[paired.seat] = paired.outgoing;
+    }
     return s;
   }
 
@@ -518,15 +593,15 @@ class GameSession {
     return hands.removeLast();
   }
 
-  /// 換入嚟坐 [playerId] 嘅最近一次換人（用嚟顯示「替阿明」）。
+  /// 換入嚟坐 [playerId] 嘅最近一次換人（用嚟顯示「替阿明」；場上互換座位唔計入替）。
   SeatSwap? swapInto(String playerId) {
     for (final s in swaps.reversed) {
-      if (s.incoming.id == playerId) return s;
+      if (s.incoming.id == playerId && !isPartOfExchange(s)) return s;
     }
     return null;
   }
 
-  /// 完整流水：每鋪（連累計）、換人、槓／追豬，按發生次序。
+  /// 完整流水：每鋪（連累計）、換人（場上互換會合併為單條）、槓／追豬，按發生次序。
   List<SessionEvent> timeline() {
     final totals = {for (final p in participants) p.id: 0};
     final out = <SessionEvent>[];
@@ -541,6 +616,17 @@ class GameSession {
       while (k < between.length && between[k].$1 <= afterHand) {
         final ev = between[k].$3;
         if (ev is SeatSwap) {
+          if (k + 1 < between.length && between[k + 1].$1 == ev.afterHand) {
+            final nextEv = between[k + 1].$3;
+            if (nextEv is SeatSwap &&
+                nextEv.seat != ev.seat &&
+                nextEv.outgoing.id == ev.incoming.id &&
+                nextEv.incoming.id == ev.outgoing.id) {
+              out.add(SwapEvent(ev, paired: nextEv));
+              k += 2;
+              continue;
+            }
+          }
           out.add(SwapEvent(ev));
         } else if (ev is ExtraPayment) {
           for (final d in ev.deltas) {

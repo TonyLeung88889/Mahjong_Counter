@@ -150,7 +150,10 @@ Future<bool> showTransferHostSheet(
   if (!context.mounted) return false;
   if (people.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('呢場冇其他連咗帳號嘅人，轉唔到')),
+      const SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('呢場仲未有其他連咗帳號嘅牌友，暫時轉唔到枱主'),
+      ),
     );
     return false;
   }

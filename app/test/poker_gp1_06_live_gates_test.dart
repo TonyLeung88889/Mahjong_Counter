@@ -17,7 +17,7 @@ void main() {
 
   setUpAll(() {
     sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfi;
+    databaseFactory = databaseFactoryFfiNoIsolate;
   });
 
   setUp(() async {
@@ -222,6 +222,65 @@ void main() {
     expect(find.byKey(const Key('poker-check-call')), findsNothing);
     expect(find.byKey(const Key('poker-raise')), findsNothing);
     expect(find.byKey(const Key('poker-chips-buyin-table')), findsOneWidget);
+    expect(g.pokerIsMyTurn, isFalse);
+  });
+
+  testWidgets('無籌碼模式：枱主可代未連結本機座位行動，且唔顯示 Rebuy', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 2000);
+    addTearDown(tester.view.reset);
+
+    final players = [
+      const Player(id: 'a', name: 'Host'),
+      const Player(id: 'b', name: 'LocalSeat'),
+      const Player(id: 'c', name: 'LinkedFriend'),
+    ];
+    for (final p in players) {
+      await repo.upsertPlayer(p);
+    }
+    await repo.linkAccount('a', 'acc-host', markSessionsPending: false);
+    await repo.linkAccount('c', 'acc-friend', markSessionsPending: false);
+
+    final session = await repo.createSession(
+      title: '無籌碼代操作',
+      players: players,
+      rules: const RuleSet(
+        name: '德州',
+        mode: GameMode.poker,
+        poker: PokerRules(mode: PokerMode.noChips, smallBlind: 1, bigBlind: 2),
+      ),
+    );
+    final g = GameController(session, repo);
+    await g.ensurePokerState();
+    g.mePlayerId = 'a';
+    g.applyPokerSnapshot(snap(acting: 1)); // 輪到未連結本機座位 b
+
+    expect(g.pokerIsHostActingForLocalSeat, isTrue);
+    expect(g.pokerIsMyTurn, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: GameScope(
+          controller: g,
+          child: const PokerTableScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.textContaining('無實體籌碼 · 記帳分數'), findsOneWidget);
+    expect(find.textContaining('枱主代操作'), findsOneWidget);
+    expect(find.textContaining('Rebuy'), findsNothing);
+    final fold =
+        tester.widget<OutlinedButton>(find.byKey(const Key('poker-fold')));
+    expect(fold.onPressed, isNotNull);
+
+    // 輪到已連結好友 c → 枱主唔可以代操作
+    g.applyPokerSnapshot(snap(acting: 2));
+    await tester.pump();
+    expect(g.pokerIsHostActingForLocalSeat, isFalse);
     expect(g.pokerIsMyTurn, isFalse);
   });
 }

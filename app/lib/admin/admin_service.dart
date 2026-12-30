@@ -79,8 +79,12 @@ class AdminService {
 
   String _e(String s) => Uri.encodeComponent(s);
 
-  // 總覽
+  // 總覽與系統設定
   Future<Map<String, dynamic>> overview() => _get('/admin/overview');
+  Future<bool> setPremiumRequired(bool required) async =>
+      (await _do('POST', '/admin/settings/premium-required',
+              body: {'required': required}))['premiumRequired'] ==
+          true;
 
   // 用戶
   Future<List<Map<String, dynamic>>> users(
@@ -164,6 +168,18 @@ class AdminService {
             if (expiringDays != null) 'expiringDays': '$expiringDays',
           }),
           'entitlements');
+
+  Future<({bool? premiumRequired, List<Map<String, dynamic>> items})>
+      entitlementsWithSettings({String? source, int? expiringDays}) async {
+    final j = await _get('/admin/entitlements', {
+      if (source != null) 'source': source,
+      if (expiringDays != null) 'expiringDays': '$expiringDays',
+    });
+    return (
+      premiumRequired: j['premiumRequired'] as bool?,
+      items: _list(j, 'entitlements'),
+    );
+  }
 
   // 資料庫
   Future<List<Map<String, dynamic>>> tables() async =>

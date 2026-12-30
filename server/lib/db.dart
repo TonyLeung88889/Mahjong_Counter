@@ -26,6 +26,9 @@ Database openServerDb(String path) {
   _useSystemSqlite();
   File(path).parent.createSync(recursive: true);
   final db = sqlite3.open(path);
+  db.execute('PRAGMA journal_mode = WAL;');
+  db.execute('PRAGMA busy_timeout = 5000;');
+  db.execute('PRAGMA synchronous = NORMAL;');
   db.execute('PRAGMA foreign_keys = ON;');
   db.execute('''
 CREATE TABLE IF NOT EXISTS users (
@@ -313,6 +316,60 @@ CREATE TABLE IF NOT EXISTS rules_presets (
   db.execute(
     'CREATE INDEX IF NOT EXISTS rules_presets_owner ON rules_presets(owner_id)',
   );
+  // 1.0.81：全日局雲端儲存與同步（跟帳號同步，換機／重新整理保留合併結果）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS day_sessions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  group_id TEXT,
+  status TEXT NOT NULL,
+  players_json TEXT NOT NULL,
+  hk_rules_json TEXT NOT NULL,
+  paoma_rules_json TEXT NOT NULL,
+  poker_rules_json TEXT NOT NULL,
+  enabled_modes_json TEXT NOT NULL,
+  game_ids_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS day_sessions_owner ON day_sessions(owner_id)',
+  );
+  // 1.0.86：港麻讀牌 AI 訓練對戰紀錄（跟帳號雲端同步，可跨裝置繼續打、睇復盤及併入個人風格分析）。
+  db.execute('''
+CREATE TABLE IF NOT EXISTS trainer_sessions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  seed_label TEXT NOT NULL,
+  seed_int INTEGER NOT NULL,
+  min_faan INTEGER NOT NULL DEFAULT 3,
+  status TEXT NOT NULL,
+  turn_number INTEGER NOT NULL DEFAULT 1,
+  summary TEXT NOT NULL,
+  outcome_type TEXT,
+  winner_seat INTEGER,
+  loser_seat INTEGER,
+  win_faan INTEGER,
+  human_discards INTEGER NOT NULL DEFAULT 0,
+  human_melds INTEGER NOT NULL DEFAULT 0,
+  human_reached_tenpai INTEGER NOT NULL DEFAULT 0,
+  human_tenpai_turn INTEGER,
+  human_wait_switches INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+''');
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS trainer_sessions_owner '
+    'ON trainer_sessions(owner_id, updated_at)',
+  );
   // 1.0.17：guild 聊天室、共享快捷玩法、牌局掛圈子 id（統計用）。
   db.execute('''
 CREATE TABLE IF NOT EXISTS friend_group_messages (
@@ -427,6 +484,15 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   );
   // 1 = 收產品推播；0 = 關（系統設定／PATCH /me）
   _addColumnIfMissing(db, 'users', 'push_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
+  // 伺服器動態設定（管理後台一鍵開關，例如 require_premium，重啟保留）
+  db.execute('''
+CREATE TABLE IF NOT EXISTS server_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+''');
 
   ensureUsernameIndex(db);
   return db;

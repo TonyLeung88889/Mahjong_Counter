@@ -170,25 +170,51 @@ class _WindAcc {
   int net = 0;
 }
 
+final RegExp _uuidLikeRe = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+bool _isUuidLike(String s) => _uuidLikeRe.hasMatch(s.trim());
+
+String _resolveDisplayName(
+  String id,
+  String? candidate,
+  Map<String, String> playerNames,
+) {
+  final mapped = playerNames[id]?.trim();
+  if (mapped != null && mapped.isNotEmpty && !_isUuidLike(mapped)) {
+    return mapped;
+  }
+  final clean = candidate?.trim();
+  if (clean != null && clean.isNotEmpty && !_isUuidLike(clean) && clean != id) {
+    return clean;
+  }
+  if (clean != null && clean.isNotEmpty && !_isUuidLike(clean)) {
+    return clean;
+  }
+  return '未命名牌友';
+}
+
 /// 分析指定玩家 [playerId] 喺一組牌局中「上家／下家／對家坐誰」嘅逐鋪表現。
 /// 自動忽略德州撲克場次（座位關係只適用麻雀：清章與跑馬仔），並精準重放中途換人（SeatSwap）。
 SeatPositionAnalysis analyzeSeatPositionsFor({
   required List<GameSession> sessions,
   required String playerId,
   String? playerName,
+  Map<String, String> playerNames = const {},
 }) {
   final up = <String, _RelAcc>{};
   final down = <String, _RelAcc>{};
   final opp = <String, _RelAcc>{};
   final winds = <int, _WindAcc>{};
-  var resolvedName = playerName ?? playerId;
+  var resolvedName = _resolveDisplayName(playerId, playerName, playerNames);
   var totalHands = 0;
 
   for (final session in sessions) {
     if (session.rules.mode == GameMode.poker) continue;
 
     for (final p in session.participants) {
-      if (p.id == playerId && p.name.isNotEmpty) {
+      if (p.id == playerId && p.name.isNotEmpty && !_isUuidLike(p.name)) {
         resolvedName = p.name;
       }
     }
@@ -223,11 +249,12 @@ SeatPositionAnalysis analyzeSeatPositionsFor({
         RelativeSeat rel,
         Player other,
       ) {
+        final otherName = _resolveDisplayName(other.id, other.name, playerNames);
         final acc = bucket.putIfAbsent(
           other.id,
-          () => _RelAcc(other.id, other.name, rel),
+          () => _RelAcc(other.id, otherName, rel),
         );
-        if (other.name.isNotEmpty) acc.opponentName = other.name;
+        if (otherName != '未命名牌友') acc.opponentName = otherName;
         acc.hands += 1;
         if (iWon) acc.wins += 1;
         if (iZimo) acc.zimo += 1;
@@ -393,6 +420,7 @@ class SessionTechReport {
     required this.players,
     required this.insights,
     this.mvpId,
+    this.mvpIds = const [],
     this.highestWinRateId,
     this.ironDefenseId,
   });
@@ -405,6 +433,7 @@ class SessionTechReport {
   final List<PlayerTechMetrics> players;
   final List<String> insights;
   final String? mvpId;
+  final List<String> mvpIds;
   final String? highestWinRateId;
   final String? ironDefenseId;
 
@@ -440,6 +469,7 @@ class _TechAcc {
 SessionTechReport analyzeSessions(
   List<GameSession> sessions, {
   GameMode? filterMode,
+  Map<String, String> playerNames = const {},
 }) {
   final filtered = filterMode == null
       ? sessions
@@ -454,20 +484,26 @@ SessionTechReport analyzeSessions(
   final accs = <String, _TechAcc>{};
   var totalHands = 0;
 
+  _TechAcc accFor(String id, String? candidate) {
+    final resolved = _resolveDisplayName(id, candidate, playerNames);
+    final a = accs.putIfAbsent(id, () => _TechAcc(id, resolved));
+    if (resolved != '未命名牌友' && (a.name == '未命名牌友' || _isUuidLike(a.name))) {
+      a.name = resolved;
+    }
+    return a;
+  }
+
   for (final session in filtered) {
     for (final p in session.participants) {
-      final a = accs.putIfAbsent(p.id, () => _TechAcc(p.id, p.name));
-      if (p.name.isNotEmpty) a.name = p.name;
+      final a = accFor(p.id, p.name);
+      if (p.name.isNotEmpty && !_isUuidLike(p.name)) a.name = p.name;
       a.sessionIds.add(session.id);
     }
 
     for (final hand in session.hands) {
       totalHands += 1;
       for (final d in hand.deltas) {
-        final a = accs.putIfAbsent(
-          d.playerId,
-          () => _TechAcc(d.playerId, session.playerById(d.playerId).name),
-        );
+        final a = accFor(d.playerId, session.playerById(d.playerId).name);
         a.sessionIds.add(session.id);
         a.hands += 1;
         a.hu += d.hu;
@@ -500,10 +536,8 @@ SessionTechReport analyzeSessions(
     for (final extra in session.extras) {
       if (extra.kind == ExtraKind.pokerBuyIn) continue;
       for (final d in extra.deltas) {
-        final a = accs.putIfAbsent(
-          d.playerId,
-          () => _TechAcc(d.playerId, session.playerById(d.playerId).name),
-        );
+        final a = accFor(d.playerId, session.playerById(d.playerId).name);
+        a.sessionIds.add(session.id);
         a.totalNet += d.amount;
         if (d.amount > 0) {
           a.grossWin += d.amount;
@@ -559,14 +593,21 @@ SessionTechReport analyzeSessions(
     final winRate = a.hands == 0 ? 0.0 : a.hu / a.hands;
     final chongRate = a.hands == 0 ? 0.0 : a.chong / a.hands;
 
-    final offenseScore = (winRate * 260).round().clamp(10, 100);
-    final defenseScore = isPokerOnly
-        ? ((1.0 - (maxDd / (a.grossWin + maxDd + 1))) * 100)
-            .round()
-            .clamp(10, 100)
-        : ((1.0 - chongRate * 3.0) * 100).round().clamp(10, 100);
-    final efficiencyScore =
-        ((pf.clamp(0.0, 3.0) / 3.0) * 100).round().clamp(10, 100);
+    // 細樣本貝氏收斂：0 鋪唔俾假滿分，少於 10 鋪向 50 分平滑收斂，避免 1–2 鋪直接 100 分。
+    final sampleW = a.hands == 0 ? 0.0 : a.hands / (a.hands + 8.0);
+    int smoothScore(double raw) {
+      if (a.hands == 0) return 0;
+      return (50.0 * (1.0 - sampleW) + raw.clamp(10.0, 100.0) * sampleW)
+          .round()
+          .clamp(10, 100);
+    }
+    final offenseScore = smoothScore(winRate * 260.0);
+    final defenseScore = smoothScore(
+      isPokerOnly
+          ? (1.0 - (maxDd / (a.grossWin + maxDd + 1))) * 100.0
+          : (1.0 - chongRate * 3.0) * 100.0,
+    );
+    final efficiencyScore = smoothScore((pf.clamp(0.0, 3.0) / 3.0) * 100.0);
 
     final zimoRate = a.hu == 0 ? 0.0 : a.zimo / a.hu;
     final avgFaan = a.faanCount == 0 ? null : a.faanSum / a.faanCount;
@@ -610,6 +651,7 @@ SessionTechReport analyzeSessions(
       sessions: filtered,
       playerId: a.id,
       playerName: a.name,
+      playerNames: playerNames,
     );
 
     metricsList.add(PlayerTechMetrics(
@@ -642,10 +684,16 @@ SessionTechReport analyzeSessions(
   metricsList.sort((a, b) => b.totalNet.compareTo(a.totalNet));
 
   String? mvpId;
+  List<String> mvpIds = const [];
   String? highestWinRateId;
   String? ironDefenseId;
   if (metricsList.isNotEmpty) {
-    mvpId = metricsList.first.playerId;
+    final topNet = metricsList.first.totalNet;
+    mvpIds = [
+      for (final m in metricsList)
+        if (m.totalNet == topNet) m.playerId,
+    ];
+    mvpId = mvpIds.first;
     final withHands = [
       for (final m in metricsList)
         if (m.handsPlayed > 0) m,
@@ -675,6 +723,7 @@ SessionTechReport analyzeSessions(
     players: List.unmodifiable(metricsList),
     insights: List.unmodifiable(insights),
     mvpId: mvpId,
+    mvpIds: List.unmodifiable(mvpIds),
     highestWinRateId: highestWinRateId,
     ironDefenseId: ironDefenseId,
   );
@@ -695,6 +744,9 @@ String _classifyStyle({
 }) {
   if (hands < 3) return '樣本累積中';
   if (isPokerOnly) {
+    if (hands < 10 && pf >= 1.5 && winRate >= 0.28) {
+      return '初試啼聲（樣本偏少）';
+    }
     if (pf >= 1.8 && winRate >= 0.35) return '德州收割機';
     if (pf >= 1.5 && winRate >= 0.28) return '高效率狙擊手';
     if (pf >= 1.2) return '穩健盈利型';
@@ -703,13 +755,17 @@ String _classifyStyle({
     if (totalNet < 0) return '逆風調整型';
     return '冷靜觀察型';
   }
-  if (winRate >= 0.35 && chongRate <= 0.10 && pf >= 1.5) return '無雙雀神';
-  if (winRate >= 0.32 && chongRate <= 0.12) return '攻守兼備雀聖';
-  if (zimoRate >= 0.60 && winRate >= 0.25) return '天選自摸王';
+  if (hands >= 10) {
+    if (winRate >= 0.35 && chongRate <= 0.10 && pf >= 1.5) return '無雙雀神';
+    if (winRate >= 0.32 && chongRate <= 0.12) return '攻守兼備雀聖';
+    if (zimoRate >= 0.60 && winRate >= 0.25) return '天選自摸王';
+    if (chongRate <= 0.08 && totalNet > 0) return '銅牆鐵壁大師';
+  } else if (winRate >= 0.32 && chongRate <= 0.12) {
+    return '初試啼聲（樣本偏少）';
+  }
   if ((maxFaan ?? 0) >= 10 && (avgFaan ?? 0) >= 6.0) return '大牌重砲手';
   if ((avgHorses ?? 0) >= 2.0 && winRate >= 0.25) return '跑馬神槍手';
   if (maxWinStreak >= 4) return '連莊推土機';
-  if (chongRate <= 0.08 && totalNet > 0) return '銅牆鐵壁大師';
   if (chongRate <= 0.10) return '鐵壁防守型';
   if (winRate >= 0.32 && chongRate >= 0.22) return '玉石俱焚猛將';
   if (chongRate >= 0.25 && totalNet < 0) return '慈善派錢大善人';
@@ -777,7 +833,15 @@ List<String> _buildInsights({
   if (metrics.isEmpty) return const [];
   final out = <String>[];
   final top = metrics.first;
-  if (top.handsPlayed > 0) {
+  final tiedMvps = [
+    for (final m in metrics)
+      if (m.totalNet == top.totalNet) m,
+  ];
+  if (tiedMvps.length > 1) {
+    final names = tiedMvps.map((m) => m.playerName).join('、');
+    final netStr = top.totalNet >= 0 ? '+${top.totalNet}' : '${top.totalNet}';
+    out.add('全場並列 MVP：$names（同為淨額 $netStr）。');
+  } else if (top.handsPlayed > 0) {
     out.add(
       '全場 MVP：${top.playerName}（淨額 ${top.totalNet >= 0 ? '+${top.totalNet}' : '${top.totalNet}'}，'
       '勝率 ${(top.winRate * 100).toStringAsFixed(1)}%，風格「${top.styleTag}」）。',

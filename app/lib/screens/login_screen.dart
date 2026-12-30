@@ -33,9 +33,10 @@ class _LoginScreenState extends State<LoginScreen> {
   final _name = TextEditingController();
   final _email = TextEditingController();
   final _url = TextEditingController();
+  final _userFocus = FocusNode();
   bool _register = false;
 
-  /// 記住我：預設開啟，支援系統密碼管理員（Google／Apple 密碼）自動儲存同生物辨識填入。
+  /// 記住我：預設開啟，支援系統密碼管理員（Google／Apple／Samsung Pass）自動儲存同生物辨識填入。
   bool _remember = true;
   bool _busy = false;
   String? _error;
@@ -54,14 +55,27 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       if (r.remember) {
         _remember = true;
-        _user.text = r.username ?? '';
-        _pass.text = r.password ?? '';
+        if (_user.text.isEmpty && (r.username?.isNotEmpty ?? false)) {
+          _user.text = r.username!;
+        }
+        if (_pass.text.isEmpty && (r.password?.isNotEmpty ?? false)) {
+          _pass.text = r.password!;
+        }
       }
     });
+    // 進入登入頁時如帳號同密碼都未填，自動聚焦帳號欄以即刻觸發 Samsung Pass／系統密碼自動填入。
+    if (!_register && _user.text.isEmpty && _pass.text.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_register && _user.text.isEmpty) {
+          _userFocus.requestFocus();
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _userFocus.dispose();
     _user.dispose();
     _pass.dispose();
     _name.dispose();
@@ -246,18 +260,23 @@ class _LoginScreenState extends State<LoginScreen> {
           const SizedBox(height: 12),
           PaperCard(
             child: AutofillGroup(
+              key: ValueKey('autofill-$_register'),
+              onDisposeAction: AutofillContextAction.cancel,
               child: Column(
                 children: [
                   TextField(
                     key: const Key('login-identifier'),
                     controller: _user,
+                    focusNode: _userFocus,
                     onChanged: _clearError,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     keyboardType: _register
                         ? TextInputType.text
                         : TextInputType.emailAddress,
                     autofillHints: _register
                         ? const [AutofillHints.newUsername]
-                        : const [AutofillHints.email, AutofillHints.username],
+                        : const [AutofillHints.username, AutofillHints.email],
                     decoration: InputDecoration(
                       labelText: _register ? '用戶名（顯示用 @）' : 'Email 或用戶名',
                       hintText: null,
@@ -271,6 +290,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       key: const Key('register-email'),
                       controller: _email,
                       onChanged: _clearError,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       keyboardType: TextInputType.emailAddress,
                       autofillHints: const [AutofillHints.email],
                       decoration: const InputDecoration(labelText: '電郵'),
@@ -292,6 +313,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     controller: _pass,
                     onChanged: _clearError,
                     obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    keyboardType: TextInputType.visiblePassword,
+                    textInputAction: TextInputAction.done,
                     autofillHints: _register
                         ? const [AutofillHints.newPassword]
                         : const [AutofillHints.password],

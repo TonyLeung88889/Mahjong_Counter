@@ -335,8 +335,36 @@ class _HudAcc {
   final Map<String, _PosAcc> positions = {};
 }
 
+final RegExp _pokerUuidRe = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+bool _isPokerUuid(String s) => _pokerUuidRe.hasMatch(s.trim());
+
+String _resolvePokerName(
+  String id,
+  String? candidate,
+  Map<String, String> playerNames,
+) {
+  final mapped = playerNames[id]?.trim();
+  if (mapped != null && mapped.isNotEmpty && !_isPokerUuid(mapped)) {
+    return mapped;
+  }
+  final clean = candidate?.trim();
+  if (clean != null && clean.isNotEmpty && !_isPokerUuid(clean) && clean != id) {
+    return clean;
+  }
+  if (clean != null && clean.isNotEmpty && !_isPokerUuid(clean)) {
+    return clean;
+  }
+  return '未命名牌友';
+}
+
 /// 分析一組德州撲克 [GameSession]，輸出 GGPoker Smart HUD & PokerCraft 風格報告。
-PokerAnalyticsReport analyzePokerSessions(List<GameSession> sessions) {
+PokerAnalyticsReport analyzePokerSessions(
+  List<GameSession> sessions, {
+  Map<String, String> playerNames = const {},
+}) {
   final pokerSessions = [
     for (final s in sessions)
       if (s.rules.mode == GameMode.poker) s,
@@ -346,30 +374,37 @@ PokerAnalyticsReport analyzePokerSessions(List<GameSession> sessions) {
   var trackedHands = 0;
   var hasChipsModeSession = false;
 
+  _HudAcc accFor(String id, String? candidate) {
+    final resolved = _resolvePokerName(id, candidate, playerNames);
+    final a = accs.putIfAbsent(id, () => _HudAcc(id, resolved));
+    if (resolved != '未命名牌友' && (a.name == '未命名牌友' || _isPokerUuid(a.name))) {
+      a.name = resolved;
+    }
+    return a;
+  }
+
   for (final session in pokerSessions) {
     final cfg = session.rules.poker;
     if (cfg.mode == PokerMode.chips) hasChipsModeSession = true;
     final defaultBb = cfg.bigBlind > 0 ? cfg.bigBlind : 2;
 
     for (final p in session.participants) {
-      final a = accs.putIfAbsent(p.id, () => _HudAcc(p.id, p.name));
-      if (p.name.isNotEmpty) a.name = p.name;
+      final a = accFor(p.id, p.name);
+      if (p.name.isNotEmpty && !_isPokerUuid(p.name)) a.name = p.name;
     }
 
     for (final hand in session.hands) {
       totalHands += 1;
       final tel = decodePokerHandNote(hand.note);
+      final hasValidTel = tel != null && tel.actions.isNotEmpty;
       final bb = tel?.bigBlind ?? defaultBb;
 
       for (final d in hand.deltas) {
-        final a = accs.putIfAbsent(
-          d.playerId,
-          () => _HudAcc(d.playerId, session.playerById(d.playerId).name),
-        );
+        final a = accFor(d.playerId, session.playerById(d.playerId).name);
         a.handsTotal += 1;
         a.totalNet += d.amount;
         a.totalBbWon += d.amount / bb;
-        if (tel != null) {
+        if (hasValidTel) {
           if (tel.wentToShowdown) {
             a.sdNet += d.amount;
           } else {
@@ -378,29 +413,33 @@ PokerAnalyticsReport analyzePokerSessions(List<GameSession> sessions) {
         }
       }
 
-      if (tel == null) continue;
+      if (!hasValidTel) continue;
       trackedHands += 1;
-      _accumulateTelemetryHand(accs, session, hand, tel);
+      _accumulateTelemetryHand(accs, session, hand, tel, playerNames);
     }
   }
 
-  double? ratio(int num, int den) => den == 0 ? null : num / den;
+  double? ratio(int num, int den) => den <= 0 ? null : (num / den).clamp(0.0, 1.0);
 
   final list = <PokerHudStats>[];
   for (final a in accs.values) {
-    final vpip = ratio(a.vpipNum, a.vpipOpp);
-    final pfr = ratio(a.pfrNum, a.pfrOpp);
-    final ats = ratio(a.atsNum, a.atsOpp);
-    final threeBet = ratio(a.threeBetNum, a.threeBetOpp);
-    final cb = ratio(a.cbNum, a.cbOpp);
-    final fcb = ratio(a.fcbNum, a.facingCbOpp);
-    final ccb = ratio(a.ccbNum, a.facingCbOpp);
-    final rcb = ratio(a.rcbNum, a.facingCbOpp);
-    final wtsd = ratio(a.wentSd, a.sawFlop);
-    final wmsd = ratio(a.wonSd, a.wentSd);
-    final double? taf = a.callActs > 0
-        ? a.aggressiveActs / a.callActs
-        : (a.aggressiveActs > 0 ? a.aggressiveActs.toDouble() : null);
+    if (a.handsTotal < a.trackedHands) a.handsTotal = a.trackedHands;
+    final hasTelemetry = a.trackedHands > 0;
+    final vpip = hasTelemetry ? ratio(a.vpipNum, a.vpipOpp) : null;
+    final pfr = hasTelemetry ? ratio(a.pfrNum, a.pfrOpp) : null;
+    final ats = hasTelemetry ? ratio(a.atsNum, a.atsOpp) : null;
+    final threeBet = hasTelemetry ? ratio(a.threeBetNum, a.threeBetOpp) : null;
+    final cb = hasTelemetry ? ratio(a.cbNum, a.cbOpp) : null;
+    final fcb = hasTelemetry ? ratio(a.fcbNum, a.facingCbOpp) : null;
+    final ccb = hasTelemetry ? ratio(a.ccbNum, a.facingCbOpp) : null;
+    final rcb = hasTelemetry ? ratio(a.rcbNum, a.facingCbOpp) : null;
+    final wtsd = hasTelemetry ? ratio(a.wentSd, a.sawFlop) : null;
+    final wmsd = hasTelemetry ? ratio(a.wonSd, a.wentSd) : null;
+    final double? taf = !hasTelemetry
+        ? null
+        : (a.callActs > 0
+            ? a.aggressiveActs / a.callActs
+            : (a.aggressiveActs > 0 ? a.aggressiveActs.toDouble() : null));
 
     final bb100 =
         a.handsTotal == 0 ? 0.0 : (a.totalBbWon / a.handsTotal) * 100.0;
@@ -473,6 +512,7 @@ void _accumulateTelemetryHand(
   GameSession session,
   HandResult hand,
   PokerHandTelemetry tel,
+  Map<String, String> playerNames,
 ) {
   final seats = tel.seatIds;
   final n = seats.length;
@@ -484,10 +524,15 @@ void _accumulateTelemetryHand(
       buttonIndex: tel.buttonIndex,
       tableSize: n,
     );
-    final acc = accs.putIfAbsent(
+    final resolved = _resolvePokerName(
       id,
-      () => _HudAcc(id, session.playerById(id).name),
+      session.playerById(id).name,
+      playerNames,
     );
+    final acc = accs.putIfAbsent(id, () => _HudAcc(id, resolved));
+    if (resolved != '未命名牌友' && (acc.name == '未命名牌友' || _isPokerUuid(acc.name))) {
+      acc.name = resolved;
+    }
     acc.trackedHands += 1;
     acc.vpipOpp += 1;
     acc.pfrOpp += 1;

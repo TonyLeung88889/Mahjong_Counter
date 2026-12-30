@@ -60,7 +60,10 @@ class DaySession {
   final DateTime createdAt;
   DateTime? settledAt;
 
-  bool get isSettled => status == DaySessionStatus.settled;
+  /// 單一狀態來源：外層已標記結算，或內裏所有子場皆已找數時，一律視為已結算。
+  bool get isSettled =>
+      status == DaySessionStatus.settled ||
+      (games.isNotEmpty && games.every((g) => g.isSettled));
 
   /// 全日局所有參與過（包括子場次中途入替）嘅不重複玩家名單。
   List<Player> get allParticipants {

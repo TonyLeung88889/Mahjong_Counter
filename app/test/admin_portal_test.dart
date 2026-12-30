@@ -25,6 +25,7 @@ class FakeAdmin implements AdminBackend {
   final calls = <String>[];
   final bodies = <String, Map<String, dynamic>?>{};
   bool reauthNeeded = true;
+  bool premiumRequired = true;
   String password = 'right';
 
   static final _sensitive = RegExp(
@@ -43,6 +44,10 @@ class FakeAdmin implements AdminBackend {
       }
       reauthNeeded = false;
       return {'ok': true};
+    }
+    if (key == 'POST /admin/settings/premium-required') {
+      premiumRequired = body?['required'] == true;
+      return {'premiumRequired': premiumRequired};
     }
     if (_sensitive.hasMatch(key) && reauthNeeded) {
       throw ApiException('請再輸入密碼', statusCode: 403, code: 'REAUTH_REQUIRED');
@@ -66,7 +71,7 @@ class FakeAdmin implements AdminBackend {
         'disabled': 1,
         'groups': 7,
         'groupsDeleted': 1,
-        'premiumRequired': true,
+        'premiumRequired': premiumRequired,
         'health': {'ok': true, 'uptimeSeconds': 7200, 'dbBytes': 123456},
         'backlog': {
           'staleLiveSeats': 0,
@@ -187,6 +192,7 @@ class FakeAdmin implements AdminBackend {
     }
     if (key == 'GET /admin/entitlements') {
       return {
+        'premiumRequired': premiumRequired,
         'entitlements': [
           {
             'username': 'averyveryverylongusername_1234567890',
@@ -575,5 +581,34 @@ void main() {
     await tester.tap(find.byKey(const Key('premium-choice-free')));
     await tester.pumpAndSettle();
     expect(fake.bodies['POST /admin/users/u1/premium']!['grant'], isFalse);
+  });
+
+  testWidgets('一鍵開關全站 Premium 要求（總覽頁切換並即時更新狀態）', (tester) async {
+    final fake = FakeAdmin();
+    final s = AdminService(fake, askPassword: () async => 'right');
+    await pumpAt(tester, AdminPortalScreen(service: s), height: 1400);
+    await tester.tap(find.byKey(const Key('admin-section-總覽')));
+    await tester.pumpAndSettle();
+
+    final sw = find.byKey(const Key('admin-premium-required-switch'));
+    expect(sw, findsOneWidget);
+    expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+
+    await tester.tap(sw);
+    await tester.pumpAndSettle();
+    expect(fake.calls, contains('POST /admin/settings/premium-required'));
+    expect(
+        fake.bodies['POST /admin/settings/premium-required']!['required'],
+        isFalse);
+    expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+    expect(find.text('免費開放'), findsOneWidget);
+
+    await tester.tap(sw);
+    await tester.pumpAndSettle();
+    expect(
+        fake.bodies['POST /admin/settings/premium-required']!['required'],
+        isTrue);
+    expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+    expect(tester.takeException(), isNull);
   });
 }

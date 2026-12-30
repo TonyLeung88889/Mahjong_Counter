@@ -83,7 +83,8 @@ extension CorrectionRoutes on Api {
   }
 
   /// 已找數場：players（除咗將原本未連結嘅本機玩家補連／合併去帳號之外）／transfers／
-  /// game（忽略純顯示名改動及已驗證嘅本機合併 key 對應）／swaps／settledAt 有變 → 鎖定。
+  /// game（忽略純顯示名／日期改動及已驗證嘅本機合併 key 對應）／swaps 有變，或取消找數 → 鎖定。
+  /// 容許已找數後只修改日期（startedAt／settledAt，但必須保持已找數）。
   bool _settledLedgerChanged(
     Map<String, dynamic> oldPayload,
     SessionUpload parsed,
@@ -135,7 +136,7 @@ extension CorrectionRoutes on Api {
     if (canon(oldSwaps) != canon(parsed.payload['swaps'] ?? const [])) {
       return true;
     }
-    if (oldPayload['settledAt'] != parsed.settledAt) return true;
+    if (parsed.settledAt == null) return true;
     return false;
   }
 
@@ -208,7 +209,10 @@ extension CorrectionRoutes on Api {
   /// 其餘所有 id、鋪數、番數、規則、換人、額外項目、金額仍然嚴格鎖定。
   Object? _normalizeGameForLock(Object? raw) {
     if (raw is! Map) return raw;
-    final copy = Map<String, dynamic>.from(raw)..remove('title');
+    final copy = Map<String, dynamic>.from(raw)
+      ..remove('title')
+      ..remove('startedAt')
+      ..remove('settledAt');
     final players = copy['players'];
     if (players is List) {
       copy['players'] = [

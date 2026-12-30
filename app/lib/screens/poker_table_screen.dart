@@ -117,6 +117,7 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     return Scaffold(
       backgroundColor: AppColors.paper,
       appBar: AppBar(
+        titleSpacing: 4,
         title: !game.readOnly
             ? Tooltip(
                 message: '改局名',
@@ -126,15 +127,20 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                   onTap: () => showRenameSessionDialog(context, game),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 4, vertical: 6),
+                        horizontal: 4, vertical: 4),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Flexible(
                           child: Text(
                             game.session.title,
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              height: 1.15,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 4),
@@ -150,25 +156,55 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
               )
             : Text(
                 game.session.title,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: widget.onExit ?? () => Navigator.pop(context),
+          icon: const Icon(Icons.arrow_back_ios_new),
+          onPressed: () {
+            FocusManager.instance.primaryFocus?.unfocus();
+            ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+            if (widget.onExit != null) {
+              widget.onExit!();
+            } else {
+              Navigator.of(context).pop();
+            }
+          },
         ),
         actions: [
+          if (hostControls)
+            IconButton(
+              key: const Key('poker-edit-date'),
+              tooltip: '改日期',
+              onPressed: () => showEditSessionDateDialog(context, game: game),
+              icon: const Icon(Icons.calendar_today_outlined, size: 19),
+            ),
           if (hostControls && !settled && (isChips || (st != null && !st.handInProgress)))
             TextButton.icon(
               key: const Key('poker-add-player'),
               onPressed: () => _addPlayer(context, game),
-              style: TextButton.styleFrom(foregroundColor: AppColors.ink),
-              icon: const Icon(Icons.person_add_alt_1, size: 18),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.ink,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.person_add_alt_1, size: 17),
               label: const Text('加人', style: TextStyle(fontWeight: FontWeight.w800)),
             ),
           if (hostControls && !isChips && game.pokerCanUndo)
             TextButton(
               key: const Key('poker-undo'),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
               onPressed: () => game.pokerUndo(),
               child: Text(
                 game.pokerUndoLabel == null ? 'Undo' : 'Undo',
@@ -182,10 +218,16 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
           TextButton(
             key: const Key('poker-settle'),
             onPressed: () => _settle(context, game),
-            style: TextButton.styleFrom(foregroundColor: AppColors.ink),
+            style: TextButton.styleFrom(
+              foregroundColor: AppColors.ink,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              minimumSize: const Size(0, 36),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             child:
                 const Text('找數', style: TextStyle(fontWeight: FontWeight.w800)),
           ),
+          const SizedBox(width: 8),
         ],
       ),
       body: st == null
@@ -248,7 +290,7 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                   child: Text(
                     rules.track == PokerMode.chips
                         ? '有籌碼 · 買入 ${rules.chipsPerBuyIn} 籌碼 = \$${rules.buyInMoney}'
-                        : '無籌碼 · Button 流程',
+                        : '無實體籌碼 · 記帳分數（盲注 ${rules.smallBlind}/${rules.bigBlind}）',
                   ),
                 ),
                 if (isChips) ...[
@@ -374,13 +416,6 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                         }),
                       ),
                       const SizedBox(height: 10),
-                      if (rules.allowRebuy)
-                        _RebuyRow(
-                          game: game,
-                          state: st,
-                          onRebuy: (id) => _rebuy(context, game, id),
-                        ),
-                      if (rules.allowRebuy) const SizedBox(height: 10),
                       if (hostControls)
                         Row(
                           children: [
@@ -431,12 +466,14 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                           ),
                         )
                       else
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 8),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
                           child: Text(
-                            '輪到你行動',
-                            key: Key('poker-your-turn'),
-                            style: TextStyle(
+                            game.pokerIsHostActingForLocalSeat
+                                ? '輪到 ${game.pokerWaitingForName ?? "…"}（枱主代操作）'
+                                : '輪到你行動',
+                            key: const Key('poker-your-turn'),
+                            style: const TextStyle(
                               fontWeight: FontWeight.w800,
                               color: AppColors.lacquer,
                             ),
@@ -693,7 +730,6 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                       controller: nameCtrl,
                       decoration: const InputDecoration(
                         labelText: '玩家名稱（可輸入新名字）',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       onChanged: (v) {
@@ -740,50 +776,50 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('poker-add-chips'),
-                            controller: chipsCtrl,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            decoration: const InputDecoration(
-                              labelText: '初始籌碼',
-                              border: OutlineInputBorder(),
-                              isDense: true,
+                    if (rules.track == PokerMode.chips) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('poker-add-chips'),
+                              controller: chipsCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                              decoration: const InputDecoration(
+                                labelText: '初始籌碼',
+                                isDense: true,
+                              ),
+                              onChanged: (v) {
+                                final c = int.tryParse(v.trim());
+                                if (c != null) {
+                                  moneyCtrl.text = '${rules.chipsToMoney(c)}';
+                                }
+                              },
                             ),
-                            onChanged: (v) {
-                              final c = int.tryParse(v.trim());
-                              if (c != null) {
-                                moneyCtrl.text = '${rules.chipsToMoney(c)}';
-                              }
-                            },
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            key: const Key('poker-add-money'),
-                            controller: moneyCtrl,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            decoration: const InputDecoration(
-                              labelText: '買入金額 \$',
-                              border: OutlineInputBorder(),
-                              isDense: true,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              key: const Key('poker-add-money'),
+                              controller: moneyCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                              decoration: const InputDecoration(
+                                labelText: '買入金額 \$',
+                                isDense: true,
+                              ),
+                              onChanged: (v) {
+                                final m = int.tryParse(v.trim());
+                                if (m != null) {
+                                  chipsCtrl.text = '${rules.moneyToChips(m)}';
+                                }
+                              },
                             ),
-                            onChanged: (v) {
-                              final m = int.tryParse(v.trim());
-                              if (m != null) {
-                                chipsCtrl.text = '${rules.moneyToChips(m)}';
-                              }
-                            },
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -813,8 +849,8 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     final player = pickedExisting ?? await game.repo.findOrCreatePlayer(rawName);
     final added = await game.pokerAddPlayer(
       player,
-      buyInChips: chips,
-      buyInMoney: money,
+      buyInChips: rules.track == PokerMode.chips ? chips : null,
+      buyInMoney: rules.track == PokerMode.chips ? money : null,
     );
     if (!context.mounted) return;
     if (!added) {
@@ -846,10 +882,11 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     final id = game.players[acting].id;
     final have = st.betThisStreet[id] ?? 0;
     final stack = st.chips[id] ?? 0;
+    final isChips = game.rules.poker.track == PokerMode.chips;
     final maxTo = have + stack;
     if (maxTo <= st.currentBet) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('籌碼唔夠 Raise')),
+        SnackBar(content: Text(isChips ? '籌碼唔夠 Raise' : '分數唔夠 Raise')),
       );
       return;
     }
@@ -1003,7 +1040,6 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       decoration: InputDecoration(
                         labelText: isAllIn ? 'All in（最高）' : '加注至（絕對注碼）',
-                        border: const OutlineInputBorder(),
                         suffixText: isAllIn ? 'All in' : null,
                         suffixStyle: const TextStyle(
                           color: AppColors.lacquer,
@@ -1091,12 +1127,12 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                         ),
                       )
                     else
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Text(
-                          '籌碼只夠 All in',
-                          key: Key('poker-raise-short-stack'),
-                          style: TextStyle(
+                          isChips ? '籌碼只夠 All in' : '只夠 All in',
+                          key: const Key('poker-raise-short-stack'),
+                          style: const TextStyle(
                             fontWeight: FontWeight.w800,
                             color: AppColors.lacquer,
                           ),
@@ -1296,6 +1332,7 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
     final pots = pokerLiveSidePots(
       contributions: st.contributions,
       folded: st.folded,
+      chips: st.chips,
     );
     final multi = pots.length > 1;
     // 每個 pot 各自揀贏家（可多人／兩個）；單一主池時用同一個 set
@@ -1461,7 +1498,6 @@ class _PokerTableScreenState extends State<PokerTableScreen> {
                               ],
                               decoration: InputDecoration(
                                 labelText: p.name,
-                                border: const OutlineInputBorder(),
                                 isDense: true,
                               ),
                               onChanged: (_) => setLocal(() {}),
@@ -1617,8 +1653,8 @@ class _RoundPokerTable extends StatelessWidget {
       builder: (context, constraints) {
         final w = constraints.maxWidth;
         final h = math.min(w * 1.08, 440.0).clamp(280.0, 440.0);
-        const seatW = 92.0;
-        const seatH = 122.0;
+        final seatW = math.min(108.0, (w / 3.1).clamp(92.0, 108.0));
+        const seatH = 126.0;
         final cx = w / 2;
         final cy = h / 2;
         final rx = (w / 2) - seatW / 2 - 4;
@@ -1662,6 +1698,7 @@ class _RoundPokerTable extends StatelessWidget {
                                   final sides = pokerLiveSidePots(
                                     contributions: state.contributions,
                                     folded: state.folded,
+                                    chips: state.chips,
                                   );
                                   final showSides = sides.length > 1;
                                   return Column(
@@ -1767,6 +1804,7 @@ class _RoundPokerTable extends StatelessWidget {
                         hostControls && !state.handInProgress && !stoodUp;
                     final isStraddle = straddleSeats.contains(i);
                     final canRebuy = !game.locked &&
+                        rules.track == PokerMode.chips &&
                         rules.allowRebuy &&
                         !stoodUp &&
                         !state.handInProgress;
@@ -1965,11 +2003,13 @@ class _RoundSeatChip extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 name,
-                maxLines: 1,
+                maxLines: 2,
+                textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 11,
+                  height: 1.15,
                   color: stoodUp ? Colors.grey : AppColors.ink,
                 ),
               ),
@@ -1982,7 +2022,7 @@ class _RoundSeatChip extends StatelessWidget {
                             ? 'All in'
                             : (rules.track == PokerMode.chips
                                 ? '$chips'
-                                : '$chips${contrib > 0 ? " ·$contrib" : ""}'))),
+                                : (contrib > 0 ? '本手 $contrib' : '記帳')))),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -2181,45 +2221,3 @@ class _StraddlePanel extends StatelessWidget {
   }
 }
 
-/// 兩手之間清楚列出每人 Rebuy。
-class _RebuyRow extends StatelessWidget {
-  const _RebuyRow({
-    required this.game,
-    required this.state,
-    required this.onRebuy,
-  });
-
-  final GameController game;
-  final LocalPokerState state;
-  final void Function(String playerId) onRebuy;
-
-  @override
-  Widget build(BuildContext context) {
-    return PaperCard(
-      key: const Key('poker-rebuy-panel'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Rebuy（籌碼 ↔ 金額自動換算）',
-            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (var i = 0; i < game.players.length; i++)
-                if (!state.stoodUp.contains(game.players[i].id))
-                  FilledButton.tonal(
-                    key: Key('poker-rebuy-btn-$i'),
-                    onPressed: () => onRebuy(game.players[i].id),
-                    child: Text('${game.players[i].name} Rebuy'),
-                  ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}

@@ -8,15 +8,20 @@ import '../data/game_repository.dart';
 import '../media/avatar_actions.dart';
 import '../net/api_client.dart';
 import '../roster/candidates.dart';
+import '../stats/annual_recap.dart';
 import '../stats/csv_export.dart';
 import '../stats/play_style.dart';
 import '../stats/session_stats.dart';
+import '../poker_trainer/poker_trainer_controller.dart';
+import '../stats/trainer_play_style.dart';
+import '../trainer/trainer_controller.dart';
 import '../widgets/csv_export_sheet.dart';
 import '../sync/sync_service.dart';
 import '../theme.dart';
 import '../widgets/premium_lock.dart';
 import '../billing/entitlement_service.dart';
 import '../widgets/avatar.dart';
+import 'annual_recap_screen.dart';
 import 'hand_ledger_screen.dart';
 import '../widgets/format.dart';
 import '../widgets/mode_filter_bar.dart';
@@ -25,8 +30,11 @@ import '../widgets/ui.dart';
 import 'account_screen.dart';
 import 'friend_balances_screen.dart';
 import 'friends_screen.dart';
+import '../tutorial/tutorial_content.dart';
 import 'monthly_report_screen.dart';
+import 'poker_trainer_screen.dart';
 import 'technical_analysis_screen.dart';
+import 'trainer_screen.dart';
 
 enum RecordView { sessions, monthly, yearly }
 
@@ -53,6 +61,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Player> _players = [];
   Uint8List? _avatar;
   List<SessionRecord> _records = [];
+  List<TrainerSavedRecord> _trainerRecords = const [];
+  List<PokerSavedRecord> _pokerTrainerRecords = const [];
+  bool _includeAiInPlayStyle = false;
   ModeFilter _mode = ModeFilter.all;
   int _remoteOnly = 0;
   late RecordView _view = widget.initialView;
@@ -65,23 +76,67 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _load({bool sync = false}) async {
-    if (sync && widget.api.me != null) {
-      final n = await SyncService(widget.repo, widget.api).sync();
-      if (n > 0) _syncNote = '已同步 $n 場到雲端';
-    }
-    final players = await widget.repo.allPlayers();
-    final data = await loadMyRecords(widget.repo, widget.api);
-    final avatar =
-        data.meId == null ? null : await widget.repo.avatarOf(data.meId!);
+    // 1. 先並發讀本機資料即刻呈現，唔再卡住成頁等 10 秒雲端同步
+    final playersFuture = widget.repo.allPlayers();
+    final localDataFuture = loadMyRecords(
+      widget.repo,
+      widget.api,
+      includeRemote: false,
+    );
+    final localTrainerFuture = TrainerController.loadSavedRecords();
+    final pokerTrainerFuture = PokerTrainerController.loadSavedRecords();
+
+    final players = await playersFuture;
+    final localData = await localDataFuture;
+    final localTrainer = await localTrainerFuture;
+    final pokerTrainerRecords = await pokerTrainerFuture;
+    final avatar = localData.meId == null
+        ? null
+        : await widget.repo.avatarOf(localData.meId!);
     if (!mounted) return;
     setState(() {
       _players = players;
-      _meId = data.meId;
-      _records = data.records;
-      _remoteOnly = data.remoteOnly;
+      _meId = localData.meId;
+      _records = localData.records;
+      _trainerRecords = localTrainer;
+      _pokerTrainerRecords = pokerTrainerRecords;
+      _remoteOnly = localData.remoteOnly;
       _avatar = avatar;
       _loading = false;
     });
+
+    // 2. 有登入先喺背景同步同合併雲端資料，靜默刷新畫面
+    if (widget.api.me == null) return;
+    try {
+      String? note;
+      if (sync) {
+        final n = await SyncService(widget.repo, widget.api).sync();
+        if (n > 0) note = '已同步 $n 場到雲端';
+      }
+      final remoteDataFuture = loadMyRecords(widget.repo, widget.api);
+      final remoteTrainerFuture =
+          TrainerController.loadSavedRecords(api: widget.api);
+      final freshPlayersFuture = widget.repo.allPlayers();
+
+      final remoteData = await remoteDataFuture;
+      final remoteTrainer = await remoteTrainerFuture;
+      final freshPlayers = await freshPlayersFuture;
+      final freshAvatar = remoteData.meId == null
+          ? null
+          : await widget.repo.avatarOf(remoteData.meId!);
+      if (!mounted) return;
+      setState(() {
+        if (note != null) _syncNote = note;
+        _players = freshPlayers;
+        _meId = remoteData.meId;
+        _records = remoteData.records;
+        _trainerRecords = remoteTrainer;
+        _remoteOnly = remoteData.remoteOnly;
+        _avatar = freshAvatar;
+      });
+    } catch (_) {
+      // 離線或雲端逾時保留已載入嘅本機戰績
+    }
   }
 
   String get _myName {
@@ -132,7 +187,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 12),
+                  Text(
+                    '幫你拎返戰績中…',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                ],
+              ),
+            )
           : RefreshIndicator(
               onRefresh: () => _load(sync: true),
               child: _body(context),
@@ -279,14 +349,63 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const SizedBox(height: 12),
         if (meId != null) ...[
-          PlayStyleCard(
-            key: const Key('my-play-style'),
-            stats: playStyleOf(meId, shown),
-            title: '打法風格',
-            isPoker: _mode == ModeFilter.poker,
-          ),
+          Builder(builder: (context) {
+            final baseStyle = playStyleOf(meId, shown);
+            final hasMjAi = _trainerRecords.any((r) => r.isFinished);
+            final hasPokerAi = _pokerTrainerRecords.isNotEmpty;
+            final canMergeAi = switch (_mode) {
+              ModeFilter.poker => hasPokerAi,
+              ModeFilter.hongKong || ModeFilter.paoma => hasMjAi,
+              ModeFilter.all => hasMjAi || hasPokerAi,
+            };
+            final effectiveStyle = (canMergeAi && _includeAiInPlayStyle)
+                ? switch (_mode) {
+                    ModeFilter.poker => mergePokerTrainerIntoPlayStyle(
+                        baseStyle,
+                        _pokerTrainerRecords,
+                      ),
+                    ModeFilter.hongKong || ModeFilter.paoma =>
+                      mergeTrainerIntoPlayStyle(baseStyle, _trainerRecords),
+                    ModeFilter.all => mergeAllTrainersIntoPlayStyle(
+                        baseStyle,
+                        mahjongRecords: _trainerRecords,
+                        pokerRecords: _pokerTrainerRecords,
+                      ),
+                  }
+                : baseStyle;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (canMergeAi)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: FilterChip(
+                        key: const Key('profile-merge-ai-style'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.psychology_outlined, size: 16),
+                        label: const Text('併入 AI 訓練打法風格'),
+                        selected: _includeAiInPlayStyle,
+                        onSelected: (v) =>
+                            setState(() => _includeAiInPlayStyle = v),
+                      ),
+                    ),
+                  ),
+                PlayStyleCard(
+                  key: const Key('my-play-style'),
+                  stats: effectiveStyle,
+                  title: (canMergeAi && _includeAiInPlayStyle)
+                      ? '打法風格（攻防含 AI 訓練）'
+                      : '打法風格',
+                  isPoker: _mode == ModeFilter.poker,
+                ),
+              ],
+            );
+          }),
           const SizedBox(height: 12),
         ],
+
         PaperCard(
           key: const Key('profile-tech-analysis'),
           onTap: () {
@@ -335,6 +454,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Text('未有已找數嘅牌局（進行中嘅牌局會喺「找數」後計入個人戰績）'),
           )
         else ...[
+          Builder(builder: (context) {
+            final years = availableRecapYears(meId!, _records);
+            if (years.isEmpty) return const SizedBox.shrink();
+            final latestYear = years.first;
+            final preview = buildAnnualRecap(meId, _records, latestYear);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: PaperCard(
+                key: const Key('profile-annual-recap'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => AnnualRecapScreen(
+                      meId: meId,
+                      records: _records,
+                      initialYear: latestYear,
+                      myName: _myName,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      preview.award.emoji,
+                      style: const TextStyle(fontSize: 28),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$latestYear 年度回顧 · ${preview.award.title}',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          Text(
+                            '贏 ${signedMoney(preview.totalWon)} · 輸 ${signedMoney(-preview.totalLost)} · 淨 ${signedMoney(preview.net)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0x991C140E),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right),
+                  ],
+                ),
+              ),
+            );
+          }),
           _SummaryCard(summary: summary),
           const SizedBox(height: 12),
           _FriendsPreview(
@@ -437,9 +606,50 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
               ],
             RecordView.yearly => [
-                for (final p in yearlyStats(meId, shown)) _PeriodRow(p),
+                for (final p in yearlyStats(meId, shown))
+                  _PeriodRow(
+                    p,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => AnnualRecapScreen(
+                          meId: meId,
+                          records: _records,
+                          initialYear: p.year,
+                          myName: _myName,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
           },
+        ],
+        if (_mode == ModeFilter.all || _mode == ModeFilter.hongKong) ...[
+          const SizedBox(height: 12),
+          _AiTrainerStyleCard(
+            report: analyzeTrainerRecords(_trainerRecords),
+            onOpenTrainer: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => TrainerScreen(api: widget.api),
+                ),
+              );
+              await _load();
+            },
+          ),
+        ],
+        if (_mode == ModeFilter.all || _mode == ModeFilter.poker) ...[
+          const SizedBox(height: 12),
+          _PokerTrainerStyleCard(
+            report: analyzePokerTrainerRecords(_pokerTrainerRecords),
+            onOpenTrainer: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PokerTrainerScreen(),
+                ),
+              );
+              await _load();
+            },
+          ),
         ],
         const SizedBox(height: 16),
         if (PremiumScope.unlocked(context) &&
@@ -450,6 +660,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
             label: '好友',
             builder: (_) => FriendsScreen(api: widget.api, repo: widget.repo),
           ),
+        const SizedBox(height: 16),
+        const Center(
+          child: Text(
+            '版本 $appVersionLabel',
+            key: Key('profile-app-version'),
+            style: TextStyle(fontSize: 12, color: Color(0x881C140E)),
+          ),
+        ),
       ],
     );
   }
@@ -488,7 +706,7 @@ class _SummaryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            '歷史戰績（以場計）',
+            '歷史戰績（僅計已找數場次）',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 10),
@@ -741,6 +959,297 @@ class _PremiumStatusBadge extends StatelessWidget {
               fontSize: 11,
               fontWeight: FontWeight.w700,
               color: AppColors.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AiTrainerStyleCard extends StatelessWidget {
+  const _AiTrainerStyleCard({
+    required this.report,
+    required this.onOpenTrainer,
+  });
+
+  final TrainerStyleReport report;
+  final VoidCallback onOpenTrainer;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget chip(String label, String value) => Container(
+          width: 96,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0x0F1C140E),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 11, color: Color(0x991C140E)),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    return PaperCard(
+      key: const Key('profile-ai-trainer-style'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.psychology_outlined, color: AppColors.felt),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'AI 讀牌訓練 · 出牌風格分析',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.felt.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  report.styleLabel,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.felt,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            report.summaryAdvice,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: Color(0xCC1C140E),
+              height: 1.35,
+            ),
+          ),
+          if (report.finishedHands > 0) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                chip('已完鋪數', '${report.finishedHands} 鋪'),
+                chip(
+                  '食糊率',
+                  report.winRate == null ? '—' : percent(report.winRate!),
+                ),
+                chip(
+                  '自摸率',
+                  report.zimoRate == null ? '—' : percent(report.zimoRate!),
+                ),
+                chip(
+                  '出銃率',
+                  report.chongRate == null ? '—' : percent(report.chongRate!),
+                ),
+                chip(
+                  '副露率',
+                  report.meldRate == null ? '—' : percent(report.meldRate!),
+                ),
+                chip(
+                  '叫糊率',
+                  report.tenpaiRate == null ? '—' : percent(report.tenpaiRate!),
+                ),
+                chip(
+                  '平均叫糊',
+                  report.avgTenpaiTurn == null
+                      ? '—'
+                      : '第 ${compactDecimal(report.avgTenpaiTurn!)} 巡',
+                ),
+                chip(
+                  '平均番數',
+                  report.avgWinFaan == null
+                      ? '—'
+                      : '${compactDecimal(report.avgWinFaan!)} 番',
+                ),
+                chip(
+                  '染手傾向',
+                  report.flushAttemptRate == null
+                      ? '—'
+                      : percent(report.flushAttemptRate!),
+                ),
+                chip('轉張次數', '${report.waitSwitches} 次'),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.tonalIcon(
+              key: const Key('profile-open-trainer'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: onOpenTrainer,
+              icon: const Icon(Icons.play_arrow, size: 16),
+              label: Text(
+                report.inProgressCount > 0
+                    ? '繼續進行中場次（${report.inProgressCount}）'
+                    : '進入 AI 讀牌訓練',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PokerTrainerStyleCard extends StatelessWidget {
+  const _PokerTrainerStyleCard({
+    required this.report,
+    required this.onOpenTrainer,
+  });
+
+  final PokerTrainerStyleReport report;
+  final VoidCallback onOpenTrainer;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget chip(String label, String value) => Container(
+          width: 96,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0x0F1C140E),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 11, color: Color(0x991C140E)),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    return PaperCard(
+      key: const Key('profile-poker-trainer-style'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.style_outlined, color: AppColors.felt),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '德州 GTO 訓練 · 範圍與風格分析',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.felt.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  report.styleLabel,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.felt,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            report.summaryAdvice,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: Color(0xCC1C140E),
+              height: 1.35,
+            ),
+          ),
+          if (report.totalHands > 0) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                chip('已練手數', '${report.totalHands} 手'),
+                chip(
+                  'GTO 吻合',
+                  report.avgGtoScore == null
+                      ? '—'
+                      : '${report.avgGtoScore!.round()}%',
+                ),
+                chip(
+                  '訓練勝率',
+                  report.winRate == null ? '—' : percent(report.winRate!),
+                ),
+                chip(
+                  '進攻傾向',
+                  report.aggressionRate == null
+                      ? '—'
+                      : percent(report.aggressionRate!),
+                ),
+                chip(
+                  '棄牌率',
+                  report.foldRate == null ? '—' : percent(report.foldRate!),
+                ),
+                chip(
+                  '讀範圍命中',
+                  report.rangeGuessAccuracy == null
+                      ? '—'
+                      : percent(report.rangeGuessAccuracy!),
+                ),
+                if (report.totalOverrides > 0)
+                  chip('自訂思路', '${report.totalOverrides} 則'),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.tonalIcon(
+              key: const Key('profile-open-poker-trainer'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: onOpenTrainer,
+              icon: const Icon(Icons.play_arrow, size: 16),
+              label: const Text('進入德州 GTO 訓練'),
             ),
           ),
         ],

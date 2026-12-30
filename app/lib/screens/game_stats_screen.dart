@@ -4,17 +4,51 @@ import 'package:scoring/scoring.dart';
 import '../theme.dart';
 import '../widgets/format.dart';
 import '../widgets/technical_analysis_view.dart';
+import '../widgets/ui.dart';
 
 /// 牌局統計：每人食糊／自摸／出銃同淨額（換人前後各計自己坐嗰啲鋪；
 /// 一砲多響每個贏家各一次食糊、出銃者計一次），並整合「技術分析 & 上家」。純本機計，免費版都有。
 class GameStatsScreen extends StatelessWidget {
-  const GameStatsScreen({super.key, required this.session});
+  const GameStatsScreen({
+    super.key,
+    required this.session,
+    this.mePlayerId,
+    this.settledDecimalNets,
+    this.benchPlayers = const [],
+  });
   final GameSession session;
+  final String? mePlayerId;
+  final Map<String, double>? settledDecimalNets;
+  final List<Player> benchPlayers;
+
+  double _netOf(PlayerGameStats p) =>
+      settledDecimalNets?[p.player.id] ?? p.net.toDouble();
 
   @override
   Widget build(BuildContext context) {
     final stats = computeGameStats(session);
-    final rows = [...stats.players]..sort((a, b) => b.net.compareTo(a.net));
+    final existingIds = {for (final p in stats.players) p.player.id};
+    final benchOnly = [
+      for (final p in benchPlayers)
+        if (existingIds.add(p.id)) p,
+    ];
+    final benchIds = {for (final p in benchOnly) p.id};
+    final rows = [
+      ...[...stats.players]..sort((a, b) => _netOf(b).compareTo(_netOf(a))),
+      for (final p in benchOnly)
+        PlayerGameStats(
+          player: p,
+          hu: 0,
+          zimo: 0,
+          chong: 0,
+          beZimo: 0,
+          kongs: 0,
+          net: 0,
+          handsPlayed: 0,
+          swappedIn: false,
+          swappedOut: false,
+        ),
+    ];
     final techReport = analyzeSessions([session]);
     final pokerReport =
         session.rules.isPoker ? analyzePokerSessions([session]) : null;
@@ -48,12 +82,20 @@ class GameStatsScreen extends StatelessWidget {
                 const SizedBox(height: 12),
                 const _HeaderRow(),
                 const Divider(height: 1),
-                for (final p in rows) _StatRow(p),
+                for (final p in rows)
+                  _StatRow(
+                    p,
+                    net: _netOf(p),
+                    isSelf: mePlayerId != null && p.player.id == mePlayerId,
+                    isBench: benchIds.contains(p.player.id),
+                  ),
               ],
             ),
             TechnicalAnalysisView(
               report: techReport,
               pokerReport: pokerReport,
+              settledDecimalNets: settledDecimalNets,
+              benchPlayers: benchPlayers,
             ),
           ],
         ),
@@ -99,8 +141,16 @@ class _HeaderRow extends StatelessWidget {
 }
 
 class _StatRow extends StatelessWidget {
-  const _StatRow(this.p);
+  const _StatRow(
+    this.p, {
+    required this.net,
+    this.isSelf = false,
+    this.isBench = false,
+  });
   final PlayerGameStats p;
+  final double net;
+  final bool isSelf;
+  final bool isBench;
 
   @override
   Widget build(BuildContext context) {
@@ -113,13 +163,15 @@ class _StatRow extends StatelessWidget {
           ),
         );
     final n = _numWidth(context);
-    final tag = p.swappedIn && p.swappedOut
-        ? '中途入、離場'
-        : p.swappedIn
-            ? '中途入'
-            : p.swappedOut
-                ? '離場'
-                : null;
+    final tag = isBench
+        ? '候補'
+        : p.swappedIn && p.swappedOut
+            ? '中途入、離場'
+            : p.swappedIn
+                ? '中途入'
+                : p.swappedOut
+                    ? '離場'
+                    : null;
     return Container(
       key: Key('stats-${p.player.id}'),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
@@ -132,11 +184,21 @@ class _StatRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  p.player.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        p.player.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (isSelf) ...[
+                      const SizedBox(width: 4),
+                      const SelfBadge(compact: true),
+                    ],
+                  ],
                 ),
                 if (tag != null)
                   Text(
@@ -160,12 +222,12 @@ class _StatRow extends StatelessWidget {
               alignment: Alignment.centerRight,
               fit: BoxFit.scaleDown,
               child: Text(
-                signedMoney(p.net),
+                signedMoney(net),
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
-                  color: p.net > 0
+                  color: net > 0
                       ? AppColors.gain
-                      : (p.net < 0 ? AppColors.loss : AppColors.ink),
+                      : (net < 0 ? AppColors.loss : AppColors.ink),
                 ),
               ),
             ),
@@ -192,8 +254,21 @@ class _Pill extends StatelessWidget {
 }
 
 /// 由牌枱／流水打開。
-void openGameStats(BuildContext context, GameSession session) {
+void openGameStats(
+  BuildContext context,
+  GameSession session, {
+  String? mePlayerId,
+  Map<String, double>? settledDecimalNets,
+  List<Player> benchPlayers = const [],
+}) {
   Navigator.of(context).push(
-    MaterialPageRoute(builder: (_) => GameStatsScreen(session: session)),
+    MaterialPageRoute(
+      builder: (_) => GameStatsScreen(
+        session: session,
+        mePlayerId: mePlayerId,
+        settledDecimalNets: settledDecimalNets,
+        benchPlayers: benchPlayers,
+      ),
+    ),
   );
 }

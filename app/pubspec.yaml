@@ -1,13 +1,15 @@
 name: mahjong_counter
 description: 麻雀發燒友：麻雀計分 + 本機 SQLite 帳本
 publish_to: none
-version: 1.0.64+76
+version: 1.0.103+115
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   cupertino_icons: ^1.0.8
   scoring:
